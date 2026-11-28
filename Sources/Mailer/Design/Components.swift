@@ -46,6 +46,42 @@ struct AvatarView: View {
     }
 }
 
+/// Which service an account is with, as a small mark on its photo, so two
+/// accounts that share a photo (an iCloud and an Outlook address with the
+/// same Me card) can still be told apart.
+struct ProviderBadge: View {
+    let provider: ProviderKind
+    var size: CGFloat = 14
+
+    var body: some View {
+        ZStack {
+            Circle().fill(color)
+            glyph.foregroundStyle(.white)
+        }
+        .frame(width: size, height: size)
+        // A ring in the panel colour keeps the mark apart from the photo.
+        .background(Circle().fill(Theme.panel).padding(-1.5))
+        .accessibilityHidden(true)
+    }
+
+    @ViewBuilder private var glyph: some View {
+        switch provider {
+        case .gmail: IconView(.gmail, size: size * 0.5)
+        case .icloud: Image(systemName: "icloud.fill").font(.system(size: size * 0.46, weight: .semibold))
+        case .microsoft: Image(systemName: "envelope.fill").font(.system(size: size * 0.44, weight: .semibold))
+        }
+    }
+
+    /// Each service's own colour.
+    private var color: Color {
+        switch provider {
+        case .gmail: Color(red: 0xEA / 255, green: 0x43 / 255, blue: 0x35 / 255)
+        case .icloud: Color(red: 0x3E / 255, green: 0x9B / 255, blue: 0xF8 / 255)
+        case .microsoft: Color(red: 0x00 / 255, green: 0x5A / 255, blue: 0x9E / 255)
+        }
+    }
+}
+
 // MARK: - Verified tick
 
 struct VerifiedBadge: View {

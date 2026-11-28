@@ -38,7 +38,34 @@ struct SMTPClient {
         let connection = Connection(task: session.streamTask(withHostName: host, port: port))
         connection.task.resume()
         defer { connection.task.cancel() }
+        let extensions = try await signIn(connection)
 
+        let size = extensions.contains("SIZE") ? " SIZE=\(message.count)" : ""
+        try await connection.command("MAIL FROM:<\(from)>\(size)", expect: 250)
+        for address in recipients {
+            try await connection.command("RCPT TO:<\(address)>", expect: 250, 251)
+        }
+        try await connection.command("DATA", expect: 354)
+        try await connection.write(Self.dotStuffed(message) + Data("\r\n.\r\n".utf8))
+        try await connection.expect(250)
+        _ = try? await connection.command("QUIT", expect: 221)
+    }
+
+    /// Signs in and leaves without sending anything: whether the password
+    /// works for sending as well as for reading.
+    func checkSignIn() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let connection = Connection(task: session.streamTask(withHostName: host, port: port))
+        connection.task.resume()
+        defer { connection.task.cancel() }
+        _ = try await signIn(connection)
+        _ = try? await connection.command("QUIT", expect: 221)
+    }
+
+    /// Greeting, EHLO, STARTTLS and AUTH. Returns the extensions the server
+    /// lists once encrypted.
+    private func signIn(_ connection: Connection) async throws -> Set<String> {
         try await connection.expect(220)
         var extensions = try await connection.hello()
         if extensions.contains("STARTTLS") {
@@ -55,16 +82,7 @@ struct SMTPClient {
         } catch SMTPError.rejected(let m) {
             throw SMTPError.authFailed(m)
         }
-
-        let size = extensions.contains("SIZE") ? " SIZE=\(message.count)" : ""
-        try await connection.command("MAIL FROM:<\(from)>\(size)", expect: 250)
-        for address in recipients {
-            try await connection.command("RCPT TO:<\(address)>", expect: 250, 251)
-        }
-        try await connection.command("DATA", expect: 354)
-        try await connection.write(Self.dotStuffed(message) + Data("\r\n.\r\n".utf8))
-        try await connection.expect(250)
-        _ = try? await connection.command("QUIT", expect: 221)
+        return extensions
     }
 
     /// A line that starts with "." gets a second one, so it cannot end the

@@ -29,10 +29,24 @@ enum MessageParser {
     /// A raw RFC 5322 message. The provider supplies what the message itself
     /// doesn't carry: its ID, conversation, state and the time the server
     /// received it.
+    ///
+    /// `trustedAuthServers` are the domains whose Authentication-Results
+    /// headers count for the sender tick, for a provider that writes one
+    /// header per check (iCloud: `dmarc.icloud.com`, `spf.icloud.com`…).
+    /// Without them only the topmost header counts, as with Gmail. A header
+    /// from any other server could have been written by the sender.
     static func parse(mime data: Data, remoteID: String, threadID: String, state: MailState,
-                      receivedAt: Date?, account: String) -> FetchedMessage {
+                      receivedAt: Date?, account: String, trustedAuthServers: [String] = []) -> FetchedMessage {
         let root = MIMEParser.parse(data)
-        let headers = MIMEParser.headerMap(root.headers)
+        var headers = MIMEParser.headerMap(root.headers)
+        if !trustedAuthServers.isEmpty {
+            let trusted = root.headers.filter { field in
+                guard field.name.lowercased() == "authentication-results" else { return false }
+                let server = field.value.split(separator: ";").first?.split(separator: " ").first?.lowercased() ?? ""
+                return trustedAuthServers.contains { server == $0 || server.hasSuffix("." + $0) }
+            }
+            headers["authentication-results"] = trusted.map(\.value).joined(separator: "; ")
+        }
         var text: String?
         var html: String?
         var attachments: [Attachment] = []

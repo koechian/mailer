@@ -21,9 +21,13 @@ struct Rail: View {
             } action: { model.showInbox(account: nil) }
 
             ForEach(model.accounts) { account in
-                railItem(selected: model.accountFilter == account.email, help: account.email) {
+                railItem(selected: model.accountFilter == account.email,
+                         help: "\(account.email) (\(account.provider.title))") {
                     AvatarView(email: account.email, name: account.displayName, account: account.email,
                                picture: account.pictureURL, size: 26)
+                        .overlay(alignment: .bottomTrailing) {
+                            ProviderBadge(provider: account.provider).offset(x: 4, y: 4)
+                        }
                 } action: { model.showInbox(account: account.email) }
             }
 

@@ -101,6 +101,135 @@ final class ParserTests: XCTestCase {
     }
 }
 
+final class MIMEParserTests: XCTestCase {
+    private func parse(_ raw: String, state: MailState = MailState(roles: [.inbox])) -> Message {
+        MessageParser.parse(mime: Data(raw.utf8), remoteID: "r1", threadID: "t1", state: state,
+                            receivedAt: Date(timeIntervalSince1970: 1_700_000_000), account: "me@icloud.com").message
+    }
+
+    func testNestedMultipartBodiesAttachmentsAndSections() throws {
+        let pdf = Data("%PDF-1.4 fake".utf8).base64EncodedString()
+        let raw = """
+        From: =?UTF-8?Q?Ana_M=C3=BCller?= <Ana@Example.com>\r
+        To: me@icloud.com, "Doe, Jane" <jane@example.com>\r
+        Subject: =?UTF-8?B?8J+OiSBXZWxjb21l?=\r
+        Message-ID: <m1@example.com>\r
+        References: <root@example.com> <m0@example.com>\r
+        Authentication-Results: mx.icloud.com; dkim=pass;\r
+         dmarc=pass header.from=example.com\r
+        Content-Type: multipart/mixed; boundary="outer"\r
+        \r
+        This is a multi-part message.\r
+        --outer\r
+        Content-Type: multipart/alternative; boundary=inner\r
+        \r
+        --inner\r
+        Content-Type: text/plain; charset=utf-8\r
+        Content-Transfer-Encoding: quoted-printable\r
+        \r
+        Gr=C3=BC=C3=9Fe, see the long line that is =\r
+        softly broken.\r
+        --inner\r
+        Content-Type: text/html; charset="utf-8"\r
+        Content-Transfer-Encoding: base64\r
+        \r
+        \(Data("<p>Grüße</p>".utf8).base64EncodedString())\r
+        --inner--\r
+        --outer\r
+        Content-Type: application/pdf\r
+        Content-Disposition: attachment; filename*=utf-8''Rechnung%20%E2%82%AC.pdf\r
+        Content-Transfer-Encoding: base64\r
+        \r
+        \(pdf)\r
+        --outer--\r
+        epilogue\r
+        """
+        let m = parse(raw)
+        XCTAssertEqual(m.fromName, "Ana Müller")
+        XCTAssertEqual(m.fromEmail, "ana@example.com")
+        XCTAssertEqual(m.to.count, 2)
+        XCTAssertEqual(m.subject, "🎉 Welcome")
+        XCTAssertEqual(m.bodyText, "Grüße, see the long line that is softly broken.")
+        XCTAssertEqual(m.bodyHTML, "<p>Grüße</p>")
+        XCTAssertEqual(m.snippet, "Grüße, see the long line that is softly broken.")
+        XCTAssertEqual(m.attachments.map(\.filename), ["Rechnung €.pdf"])
+        XCTAssertEqual(m.attachments.first?.partID, "2", "attachments are fetched by IMAP section")
+        XCTAssertEqual(m.attachments.first?.size, 13)
+        XCTAssertTrue(m.verified, "a folded Authentication-Results header is read whole")
+        XCTAssertEqual(m.messageIDHeader, "<m1@example.com>")
+        XCTAssertEqual(m.threadID, "t1")
+        XCTAssertEqual(m.state, MailState(roles: [.inbox]))
+
+        let root = MIMEParser.parse(Data(raw.utf8))
+        XCTAssertEqual(root.parts.map(\.section), ["1", "2"])
+        XCTAssertEqual(root.parts[0].parts.map(\.section), ["1.1", "1.2"])
+    }
+
+    func testSinglePartLatin1WithFoldedSubject() {
+        let raw = "From: shop@example.com\r\nSubject: Your\r\n order\r\nContent-Type: text/plain; charset=ISO-8859-1\r\n"
+            + "Content-Transfer-Encoding: quoted-printable\r\n\r\nCaf=E9 =80 5\r\n"
+        let m = parse(raw)
+        XCTAssertEqual(m.subject, "Your order")
+        XCTAssertEqual(m.bodyText, "Café € 5\r\n", "Latin-1 is read as Windows-1252")
+        XCTAssertNil(m.bodyHTML)
+        XCTAssertEqual(MIMEParser.parse(Data(raw.utf8)).section, "1")
+    }
+
+    func testBareNewlinesMissingClosingBoundaryAndUnpaddedBase64() {
+        let raw = "From: a@example.com\nContent-Type: multipart/alternative; boundary=b\n\n--b\n"
+            + "Content-Type: text/plain\nContent-Transfer-Encoding: base64\n\nSGVsbG8gdGhlcmU\n--b\n"
+            + "Content-Type: text/html\n\n<b>Hello there</b>\n"
+        let m = parse(raw)
+        XCTAssertEqual(m.bodyText, "Hello there")
+        XCTAssertEqual(m.bodyHTML, "<b>Hello there</b>\n")
+    }
+
+    func testHTMLOnlyCalendarAndForwardedMessage() {
+        let raw = """
+        From: cal@example.com
+        Subject: Invitation: Review @ Thu
+        Content-Type: multipart/mixed; boundary=x
+
+        --x
+        Content-Type: text/html; charset=utf-8
+
+        <style>p{}</style><p>Join us</p>
+        --x
+        Content-Type: text/calendar; method=REQUEST
+
+        BEGIN:VCALENDAR
+        --x
+        Content-Type: message/rfc822
+
+        From: someone@example.com
+
+        Original
+        --x--
+        """
+        let m = parse(raw)
+        XCTAssertEqual(m.bodyText, "Join us")
+        XCTAssertEqual(m.attachments.map(\.filename), ["invite.ics", "message.eml"])
+        XCTAssertEqual(m.attachments.map(\.partID), ["2", "3"])
+        XCTAssertEqual(m.category, .invitations)
+    }
+
+    func testContinuedAndQuotedParameters() {
+        let (value, parameters) = MIMEParser.parseParameterized(
+            #"Attachment; filename*0="Quarterly; "; filename*1="report.pdf"; size=12"#)
+        XCTAssertEqual(value, "attachment")
+        XCTAssertEqual(parameters["filename"], "Quarterly; report.pdf")
+        XCTAssertEqual(parameters["size"], "12")
+    }
+
+    func testArrivalUsesServerTimeOrNewerReceivedLine() {
+        let raw = "From: a@example.com\r\nReceived: from mx by imap; Tue, 14 Nov 2023 22:13:20 +0000\r\n"
+            + "Received: from older; Tue, 14 Nov 2023 20:00:00 +0000\r\n\r\nHi"
+        XCTAssertEqual(parse(raw).date, Date(timeIntervalSince1970: 1_700_000_000), "server time when Received is not later")
+        let late = raw.replacingOccurrences(of: "22:13:20", with: "23:00:00")
+        XCTAssertEqual(parse(late).date, MessageParser.parseRFC2822("Tue, 14 Nov 2023 23:00:00 +0000"))
+    }
+}
+
 final class StoreTests: XCTestCase {
     private func fetched(_ id: String, labels: Set<String>, subject: String, body: String, minutesAgo: Double = 1,
                          thread: String? = nil, to: [String] = []) -> FetchedMessage {

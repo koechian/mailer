@@ -1,7 +1,10 @@
 import Foundation
 
-/// Turns Gmail's `format=full` JSON into a `Message`: headers, the best text
-/// and HTML bodies, attachments, the Spark-style category and the DMARC tick.
+/// Turns what a provider delivers into a `Message`: Gmail's `format=full`
+/// JSON, or a raw RFC 5322 message (IMAP, Microsoft Graph's `$value`).
+/// Either way it picks the headers, the best text and HTML bodies and the
+/// attachments, then decides the Spark-style category and the DMARC tick the
+/// same way.
 enum MessageParser {
 
     /// The message as fetched; the store gives it its local ID.
@@ -13,30 +16,60 @@ enum MessageParser {
         var html: String?
         var attachments: [Attachment] = []
         if let payload { walk(payload, text: &text, html: &html, attachments: &attachments) }
-
-        let (fromName, fromEmail) = splitAddress(headers["from"] ?? "")
-        let date = arrivalDate(internalDate: raw.internalDate, headers: headers)
         let labels = Set(raw.labelIds ?? [])
-        let bodyText = text ?? html.map(htmlToText) ?? ""
-        let subject = headers["subject"].map(decodeEncodedWords) ?? ""
         let to = addressList(headers["to"])
+        let message = build(
+            headers: headers, text: text, html: html, attachments: attachments, labels: labels,
+            state: GmailMapping.state(labels: labels, to: to, account: account),
+            threadID: raw.threadId, date: arrivalDate(internalDate: raw.internalDate, headers: headers),
+            snippet: decodeEntities(raw.snippet ?? ""), account: account)
+        return FetchedMessage(remoteID: raw.id, message: message)
+    }
 
+    /// A raw RFC 5322 message. The provider supplies what the message itself
+    /// doesn't carry: its ID, conversation, state and the time the server
+    /// received it.
+    static func parse(mime data: Data, remoteID: String, threadID: String, state: MailState,
+                      receivedAt: Date?, account: String) -> FetchedMessage {
+        let root = MIMEParser.parse(data)
+        let headers = MIMEParser.headerMap(root.headers)
+        var text: String?
+        var html: String?
+        var attachments: [Attachment] = []
+        walk(root, text: &text, html: &html, attachments: &attachments)
+        let stamped = receivedAt.map { String(Int64($0.timeIntervalSince1970 * 1000)) }
+        let message = build(
+            headers: headers, text: text, html: html, attachments: attachments, labels: [],
+            state: state, threadID: threadID, date: arrivalDate(internalDate: stamped, headers: headers),
+            snippet: snippet(text ?? html.map(htmlToText) ?? ""), account: account)
+        return FetchedMessage(remoteID: remoteID, message: message)
+    }
+
+    /// The parts every source shares, from headers and bodies onwards.
+    private static func build(headers: [String: String], text: String?, html: String?, attachments: [Attachment],
+                              labels: Set<String>, state: MailState, threadID: String, date: Date,
+                              snippet: String, account: String) -> Message {
+        let (fromName, fromEmail) = splitAddress(headers["from"] ?? "")
+        let subject = headers["subject"].map(decodeEncodedWords) ?? ""
         let category = classify(labels: labels, headers: headers, subject: subject,
                                 hasCalendar: attachments.contains { $0.mimeType.hasPrefix("text/calendar") || $0.filename.hasSuffix(".ics") })
-
-        let message = Message(
-            id: "", account: account, threadID: raw.threadId, date: date,
+        return Message(
+            id: "", account: account, threadID: threadID, date: date,
             fromName: decodeEncodedWords(fromName), fromEmail: fromEmail.lowercased(),
-            to: to, cc: addressList(headers["cc"]),
+            to: addressList(headers["to"]), cc: addressList(headers["cc"]),
             replyTo: headers["reply-to"].map { splitAddress($0).1 },
-            subject: subject, snippet: decodeEntities(raw.snippet ?? ""),
-            bodyText: bodyText, bodyHTML: html,
-            state: GmailMapping.state(labels: labels, to: to, account: account),
-            attachments: attachments,
+            subject: subject, snippet: snippet,
+            bodyText: text ?? html.map(htmlToText) ?? "", bodyHTML: html,
+            state: state, attachments: attachments,
             category: category, verified: dmarcPassed(headers["authentication-results"], from: fromEmail),
             messageIDHeader: headers["message-id"], references: headers["references"],
             listUnsubscribe: headers["list-unsubscribe"])
-        return FetchedMessage(remoteID: raw.id, message: message)
+    }
+
+    /// The opening of the body on one line, like Gmail's snippet.
+    static func snippet(_ text: String) -> String {
+        let collapsed = text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return String(collapsed.prefix(200))
     }
 
     // MARK: Parts
@@ -55,6 +88,30 @@ enum MessageParser {
                                           attachmentID: part.body?.attachmentId, partID: part.partId ?? ""))
         }
         for child in part.parts ?? [] { walk(child, text: &text, html: &html, attachments: &attachments) }
+    }
+
+    /// The same choices over a parsed MIME tree: a part with a file name (or
+    /// marked as an attachment) is an attachment, the first plain and HTML
+    /// parts are the bodies, and a calendar invitation or forwarded message
+    /// is offered as a file. Attachments are identified by their IMAP section.
+    private static func walk(_ part: MIMEPart, text: inout String?, html: inout String?, attachments: inout [Attachment]) {
+        let mime = part.contentType
+        if part.isMultipart {
+            for child in part.parts { walk(child, text: &text, html: &html, attachments: &attachments) }
+        } else if let filename = part.filename ?? (part.disposition == "attachment" ? "attachment" : nil) {
+            attachments.append(Attachment(filename: filename, mimeType: mime, size: part.body.count,
+                                          attachmentID: nil, partID: part.section))
+        } else if mime == "text/plain", text == nil {
+            text = part.text
+        } else if mime == "text/html", html == nil {
+            html = part.text
+        } else if mime == "text/calendar" {
+            attachments.append(Attachment(filename: "invite.ics", mimeType: mime, size: part.body.count,
+                                          attachmentID: nil, partID: part.section))
+        } else if mime == "message/rfc822" {
+            attachments.append(Attachment(filename: "message.eml", mimeType: mime, size: part.body.count,
+                                          attachmentID: nil, partID: part.section))
+        }
     }
 
     /// Gmail has already undone the transfer encoding; what's left is the

@@ -474,7 +474,7 @@ struct ICloudProvider: MailProvider {
             if section.isEmpty || section == "1" || !section.allSatisfy({ $0.isNumber || $0 == "." }) {
                 // A single-part message has no part header of its own: parse it whole.
                 guard let raw = try await client.fetch([remote.uid], items: "UID BODY.PEEK[]").first?.sections["BODY[]"],
-                      let part = Self.part(MIMEParser.parse(raw), section: section.isEmpty ? "1" : section)
+                      let part = MIMEParser.parse(raw).part(section: section.isEmpty ? "1" : section)
                 else { throw MailerError("\(attachment.filename) is no longer on iCloud.") }
                 return part.body
             }
@@ -485,14 +485,6 @@ struct ICloudProvider: MailProvider {
             let header = MIMEParser.headerMap(MIMEParser.parse(fetched?.sections["BODY[\(section).MIME]"] ?? Data()).headers)
             return MIMEParser.decodeTransfer(body, encoding: header["content-transfer-encoding"])
         }
-    }
-
-    private static func part(_ root: MIMEPart, section: String) -> MIMEPart? {
-        if !root.isMultipart, root.section == section { return root }
-        for child in root.parts {
-            if let found = part(child, section: section) { return found }
-        }
-        return nil
     }
 }
 

@@ -196,18 +196,18 @@ final class GoogleAuth {
 
     // MARK: PKCE
 
-    private static func makeCodeVerifier() -> String {
+    static func makeCodeVerifier() -> String {
         var bytes = [UInt8](repeating: 0, count: 64)
         _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
         return Data(bytes).base64URLEncoded
     }
 
-    private static func challenge(for verifier: String) -> String {
+    static func challenge(for verifier: String) -> String {
         Data(SHA256.hash(data: Data(verifier.utf8))).base64URLEncoded
     }
 }
 
-private struct TokenResponse: Decodable {
+struct TokenResponse: Decodable {
     let accessToken: String
     let refreshToken: String?
     let expiresIn: Int
@@ -217,14 +217,14 @@ private struct TokenResponse: Decodable {
     }
 }
 
-private struct OAuthErrorResponse: Decodable {
+struct OAuthErrorResponse: Decodable {
     let error: String?
     let errorDescription: String?
     enum CodingKeys: String, CodingKey { case error, errorDescription = "error_description" }
     var readable: String { [error, errorDescription].compactMap { $0 }.joined(separator: ": ") }
 }
 
-private final class AuthPresenter: NSObject, ASWebAuthenticationPresentationContextProviding {
+final class AuthPresenter: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var fallback: NSWindow?
     func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
         if let window = NSApp.windows.first(where: { $0.isVisible && $0.canBecomeKey }) { return window }

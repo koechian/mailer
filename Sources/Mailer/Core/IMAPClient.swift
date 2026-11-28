@@ -47,6 +47,8 @@ actor IMAPClient {
 
     private var busy = false
     private var waiting: [CheckedContinuation<Void, Never>] = []
+    /// The mailbox SELECT last opened, if it is still open.
+    private(set) var selectedMailbox: String?
 
     init(host: String = "imap.gmail.com", port: UInt16 = 993, email: String, useTLS: Bool = true) {
         self.host = host
@@ -149,10 +151,38 @@ actor IMAPClient {
     @discardableResult
     func select(_ mailbox: String) async throws -> IMAPMailboxStatus {
         let condstore = capabilities.contains("CONDSTORE")
+        selectedMailbox = nil
         let result = try await execute("SELECT \(Self.mailboxName(mailbox))\(condstore ? " (CONDSTORE)" : "")")
+        selectedMailbox = mailbox
         var status = IMAPMailboxStatus()
         for line in result.untagged { IMAPResponse.apply(String(decoding: line, as: UTF8.self), to: &status) }
         return status
+    }
+
+    /// A mailbox's counters without opening it. Asks for HIGHESTMODSEQ only
+    /// when the server has CONDSTORE: iCloud answers an item it does not
+    /// know with `BAD Parse Error`.
+    func status(_ mailbox: String) async throws -> IMAPMailboxStatus {
+        let items = "MESSAGES UIDNEXT UIDVALIDITY" + (capabilities.contains("CONDSTORE") ? " HIGHESTMODSEQ" : "")
+        let result = try await execute("STATUS \(Self.mailboxName(mailbox)) (\(items))")
+        guard let status = result.untagged.lazy.compactMap({ try? IMAPResponse.status($0) }).first else {
+            throw IMAPError.commandFailed("no STATUS for \(mailbox)")
+        }
+        return status
+    }
+
+    /// Closes the open mailbox without expunging anything (RFC 3691). A
+    /// server may answer STATUS for the mailbox that is open from what it
+    /// had when it was opened, so a connection kept between syncs leaves
+    /// none open.
+    func unselect() async throws {
+        guard selectedMailbox != nil, capabilities.contains("UNSELECT") else { return }
+        try await execute("UNSELECT")
+        selectedMailbox = nil
+    }
+
+    func create(_ mailbox: String) async throws {
+        try await execute("CREATE \(Self.mailboxName(mailbox))")
     }
 
     func selectInboxUIDNext() async throws -> UInt32 {
@@ -208,22 +238,22 @@ actor IMAPClient {
         try await execute("UID STORE \(UIDSet.format(uids)) \(add ? "+" : "-")FLAGS.SILENT (\(flags.joined(separator: " ")))")
     }
 
-    /// Copies messages to another mailbox. Returns old UID → new UID when
-    /// the server reports them (UIDPLUS's COPYUID).
-    func copy(_ uids: [UInt32], to mailbox: String) async throws -> [UInt32: UInt32] {
-        guard !uids.isEmpty else { return [:] }
+    /// Copies messages to another mailbox. Returns where they went when the
+    /// server reports it (UIDPLUS's COPYUID).
+    func copy(_ uids: [UInt32], to mailbox: String) async throws -> IMAPCopiedUIDs? {
+        guard !uids.isEmpty else { return nil }
         let result = try await execute("UID COPY \(UIDSet.format(uids)) \(Self.mailboxName(mailbox))")
         return IMAPResponse.copyUIDs(result.status)
     }
 
     /// Moves messages: MOVE where the server has it, otherwise copy, mark
-    /// deleted and expunge just those (iCloud has no MOVE). Returns old UID
-    /// → new UID when the server reports them.
-    func move(_ uids: [UInt32], to mailbox: String) async throws -> [UInt32: UInt32] {
-        guard !uids.isEmpty else { return [:] }
+    /// deleted and expunge just those (iCloud has no MOVE). Returns where
+    /// they went when the server reports it.
+    func move(_ uids: [UInt32], to mailbox: String) async throws -> IMAPCopiedUIDs? {
+        guard !uids.isEmpty else { return nil }
         if capabilities.contains("MOVE") {
             let result = try await execute("UID MOVE \(UIDSet.format(uids)) \(Self.mailboxName(mailbox))")
-            return result.untagged.lazy.map { IMAPResponse.copyUIDs(String(decoding: $0, as: UTF8.self)) }.first { !$0.isEmpty }
+            return result.untagged.lazy.compactMap { IMAPResponse.copyUIDs(String(decoding: $0, as: UTF8.self)) }.first
                 ?? IMAPResponse.copyUIDs(result.status)
         }
         let moved = try await copy(uids, to: mailbox)
@@ -376,8 +406,12 @@ actor IMAPClient {
 
     /// A mailbox name as a quoted string in modified UTF-7.
     static func mailboxName(_ name: String) -> String {
-        let encoded = ModifiedUTF7.encode(name)
-        return "\"" + encoded.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        quoted(ModifiedUTF7.encode(name))
+    }
+
+    /// Text as an IMAP quoted string.
+    static func quoted(_ text: String) -> String {
+        "\"" + text.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
     private static func literalSize(_ line: Data) -> Int? {

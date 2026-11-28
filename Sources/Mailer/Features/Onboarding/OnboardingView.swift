@@ -3,7 +3,7 @@ import SwiftUI
 /// First run, laid out like Notion Mail's sign-up: one centred column on the
 /// canvas, a title, a quiet second line, and one decision per screen.
 ///
-///   Welcome → Sign in with Google → Import older mail? → Notifications → Done
+///   Welcome → Sign in (Google or iCloud) → Import older mail? → Notifications → Done
 struct OnboardingView: View {
     @Bindable var model: AppModel
     @State private var step: Step = .welcome
@@ -12,6 +12,7 @@ struct OnboardingView: View {
     @State private var clientIDDraft = ""
     /// A client ID was pasted and saved; Config is not observed, so this redraws.
     @State private var clientIDSaved = false
+    @State private var addingICloud = false
 
     enum Step { case welcome, importMail, notifications, done }
 
@@ -33,6 +34,13 @@ struct OnboardingView: View {
             }
             .animation(Theme.Motion.spring, value: step)
         }
+        .sheet(isPresented: $addingICloud) {
+            ICloudSignInSheet(model: model) { account in
+                connected = account
+                range = .week
+                step = .importMail
+            }
+        }
     }
 
     // MARK: Steps
@@ -40,7 +48,7 @@ struct OnboardingView: View {
     private var welcome: some View {
         VStack(spacing: 22) {
             mark
-            heading("Welcome to Mailer", "Fast mail for your Gmail accounts. Your mail is kept on this Mac, and nothing passes through anyone's server.")
+            heading("Welcome to Mailer", "Fast mail for your Gmail and iCloud accounts. Your mail is kept on this Mac, and nothing passes through anyone's server.")
             if Config.isConfigured || clientIDSaved {
                 Button {
                     Task {
@@ -62,6 +70,11 @@ struct OnboardingView: View {
             } else {
                 setupNeeded
             }
+            Button { addingICloud = true } label: {
+                HStack(spacing: 8) { IconView(.mail, size: 16); Text("Continue with iCloud") }
+            }
+            .buttonStyle(QuietButtonStyle(height: 40))
+            .disabled(model.addingAccount)
         }
     }
 
@@ -117,7 +130,7 @@ struct OnboardingView: View {
         case .none: "Start fresh — fastest"
         case .week, .month: "A few seconds"
         case .quarter, .year: "A minute or two, in the background"
-        case .all: "Everything Gmail has; can take a while"
+        case .all: "Everything in the account; can take a while"
         }
     }
 
@@ -167,7 +180,12 @@ struct OnboardingView: View {
                     }
                 }
             } label: {
-                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add another account") }
+                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add another Gmail account") }
+            }
+            .buttonStyle(QuietButtonStyle(height: 38))
+            .disabled(!Config.isConfigured)
+            Button { addingICloud = true } label: {
+                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add an iCloud account") }
             }
             .buttonStyle(QuietButtonStyle(height: 38))
             Button("Open inbox") { Preferences.shared.onboarded = true }

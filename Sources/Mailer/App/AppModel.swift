@@ -173,6 +173,34 @@ final class AppModel {
         }
     }
 
+    /// Checks an iCloud app-specific password by signing in, then connects
+    /// the account: it starts empty and goes live, like a Gmail account.
+    /// Signing an existing account in again keeps its mail and sync position.
+    /// Throws a readable error for the sign-in sheet to show.
+    func connectICloud(email: String, appleAccount: String?, password: String, name: String?) async throws -> Account {
+        addingAccount = true
+        defer { addingAccount = false }
+        let email = email.trimmingCharacters(in: .whitespaces).lowercased()
+        let password = password.trimmingCharacters(in: .whitespaces)
+        do {
+            let credentials = try await ICloudCredentials.verify(email: email, username: appleAccount, password: password)
+            let account = try await ICloudProvider.connect(email: email, name: name, credentials: credentials)
+            accounts = store.accounts()
+            refreshSignedOut()
+            await SyncEngine.shared.stopLive(email)
+            await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            await SyncEngine.shared.sync(email)
+            lastSync = Date()
+            reload()
+            return account
+        } catch IMAPError.authFailed {
+            throw MailerError("iCloud didn't accept that password. Use an app-specific password from account.apple.com, not your Apple Account password.")
+        } catch {
+            Log.error("adding iCloud account \(email) failed", error)
+            throw error
+        }
+    }
+
     func refreshSignedOut() {
         signedOut = Set(accounts.filter { !MailProviders.make($0).isSignedIn() }.map(\.email))
     }
@@ -564,10 +592,12 @@ final class AppModel {
         for c in changes { store.setState(c.id, c.after) }
         scheduleReload()
         guard !isDemo else { return nil }
-        let remote = store.remoteIDs(for: changes.map(\.id))
         let providers = Dictionary(accounts.map { ($0.email, MailProviders.make($0)) }, uniquingKeysWith: { first, _ in first })
         return Task {
             await earlier?.value
+            // Read after the earlier change has finished: moving an IMAP
+            // message gives it a new provider ID, which an Undo must use.
+            let remote = store.remoteIDs(for: changes.map(\.id))
             for c in changes {
                 guard let remoteID = remote[c.id] else { continue }
                 let provider = providers[c.account] ?? MailProviders.make(c.account)

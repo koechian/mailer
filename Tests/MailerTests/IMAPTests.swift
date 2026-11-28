@@ -59,8 +59,11 @@ final class IMAPResponseTests: XCTestCase {
     }
 
     func testCopyUIDsAndUIDSets() {
-        XCTAssertEqual(IMAPResponse.copyUIDs("OK [COPYUID 38505 304,319:320 3956:3958] Done"), [304: 3956, 319: 3957, 320: 3958])
-        XCTAssertEqual(IMAPResponse.copyUIDs("OK Done"), [:])
+        XCTAssertEqual(IMAPResponse.copyUIDs("OK [COPYUID 38505 304,319:320 3956:3958] Done"),
+                       IMAPCopiedUIDs(uidValidity: 38505, uids: [304: 3956, 319: 3957, 320: 3958]))
+        XCTAssertNil(IMAPResponse.copyUIDs("OK Done"))
+        XCTAssertEqual(try IMAPResponse.status(Data(#"* STATUS "Sent Messages" (MESSAGES 3 UIDNEXT 4 UIDVALIDITY 5 HIGHESTMODSEQ 6)"#.utf8)),
+                       IMAPMailboxStatus(uidValidity: 5, uidNext: 4, exists: 3, highestModseq: 6))
         XCTAssertEqual(UIDSet.format([7, 1, 3, 2, 9, 8]), "1:3,7:9")
         XCTAssertEqual(UIDSet.expand("1:3,7"), [1, 2, 3, 7])
     }

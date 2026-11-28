@@ -247,6 +247,7 @@ final class StoreTests: XCTestCase {
 
         let store = Store(path: path)
         XCTAssertEqual(store.accounts().first?.historyID, "99")
+        XCTAssertEqual(store.accounts().first?.provider, .gmail, "every account before providers is Gmail")
         let m1 = try XCTUnwrap(store.message("m1"), "a migrated message keeps its ID")
         XCTAssertEqual(m1.state, MailState(roles: [.inbox], isUnread: true, isFlagged: true, tags: ["CATEGORY_UPDATES"]))
         XCTAssertEqual(m1.bodyText, "The report is attached")
@@ -263,6 +264,41 @@ final class StoreTests: XCTestCase {
         // Opening it again changes nothing.
         let reopened = Store(path: path)
         XCTAssertEqual(reopened.messages(in: .inbox, account: nil).map(\.id), ["m1"])
+    }
+
+    func testMigratesVersion2AccountsToGmail() throws {
+        let path = temporaryPath()
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(path, &db), SQLITE_OK)
+        let v2 = """
+        CREATE TABLE accounts(email TEXT PRIMARY KEY, name TEXT, picture TEXT, history_id TEXT,
+            imported_since REAL, send_as TEXT, position INTEGER DEFAULT 0);
+        CREATE TABLE messages(id TEXT PRIMARY KEY, account TEXT NOT NULL);
+        INSERT INTO accounts(email, name, history_id) VALUES('me@x.com', 'Me', '7');
+        PRAGMA user_version = 2;
+        """
+        XCTAssertEqual(sqlite3_exec(db, v2, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+
+        let store = Store(path: path)
+        let account = try XCTUnwrap(store.accounts().first)
+        XCTAssertEqual(account.provider, .gmail)
+        XCTAssertEqual(account.historyID, "7")
+        XCTAssertNil(account.syncState)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: (path as NSString).deletingPathExtension + "-v2-backup.sqlite"))
+    }
+
+    func testAccountKeepsItsProviderAndSyncState() throws {
+        let store = Store(path: temporaryPath())
+        store.save(Account(email: "me@icloud.com", name: "Me", pictureURL: nil, historyID: nil,
+                           provider: .icloud, syncState: #"{"INBOX":{"uidValidity":1}}"#))
+        var account = try XCTUnwrap(store.accounts().first)
+        XCTAssertEqual(account.provider, .icloud)
+        XCTAssertEqual(account.syncState, #"{"INBOX":{"uidValidity":1}}"#)
+
+        account.syncState = #"{"INBOX":{"uidValidity":2}}"#
+        store.save(account)
+        XCTAssertEqual(store.accounts().map(\.syncState), [#"{"INBOX":{"uidValidity":2}}"#])
     }
 }
 

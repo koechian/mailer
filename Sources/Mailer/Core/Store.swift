@@ -17,6 +17,8 @@ import SQLite3
 /// * `message_remote`: the provider's IDs for each message. Gmail's never
 ///   change; an IMAP message gets a new one when it moves folder, so the
 ///   local ID is what the rest of the app holds on to.
+/// * `accounts`: one row per account, with its provider and where that
+///   provider's sync has reached.
 ///
 /// One connection, used from one serial queue. Every call is short (a single
 /// indexed query), so the main thread may call straight in; the sync engine
@@ -32,7 +34,7 @@ final class Store: @unchecked Sendable {
         return Store(path: dir.appendingPathComponent(name).path)
     }()
 
-    static let schemaVersion = 2
+    static let schemaVersion = 3
 
     private var db: OpaquePointer?
     private let path: String
@@ -63,7 +65,8 @@ final class Store: @unchecked Sendable {
     private static let schema = """
     CREATE TABLE IF NOT EXISTS accounts(
         email TEXT PRIMARY KEY, name TEXT, picture TEXT, history_id TEXT,
-        imported_since REAL, send_as TEXT, position INTEGER DEFAULT 0);
+        imported_since REAL, send_as TEXT, position INTEGER DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT 'gmail', sync_state TEXT);
     CREATE TABLE IF NOT EXISTS messages(
         id TEXT PRIMARY KEY, account TEXT NOT NULL, thread_id TEXT NOT NULL,
         date REAL NOT NULL, from_name TEXT, from_email TEXT, to_list TEXT, cc_list TEXT,
@@ -103,10 +106,18 @@ final class Store: @unchecked Sendable {
             exec("PRAGMA user_version = \(Self.schemaVersion)")
             return
         }
-        if migrateFromVersion1() { return }
+        // A full copy first, kept beside the database, then each step brings
+        // the file up one version, so a database from any earlier release
+        // passes through all of them in order.
+        let backup = backupPath(from: version)
+        if FileManager.default.fileExists(atPath: backup) || run("VACUUM INTO ?", [backup]),
+           version >= 2 || migrateFromVersion1(),
+           migrateToVersion3() {
+            return
+        }
         // A failed migration leaves a database the app cannot read. The copy
         // made before it started keeps the old mail; this one starts empty.
-        Log.error("store: migration failed; the previous database is kept at \(backupPath)")
+        Log.error("store: migration failed; the previous database is kept at \(backup)")
         sqlite3_close(db)
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: path + suffix) }
         open()
@@ -114,18 +125,16 @@ final class Store: @unchecked Sendable {
         exec("PRAGMA user_version = \(Self.schemaVersion)")
     }
 
-    private var backupPath: String {
-        (path as NSString).deletingPathExtension + "-v1-backup.sqlite"
+    /// Where the copy made before migrating a version `version` file goes.
+    /// Version 1 files never recorded their version, so they read as 0.
+    private func backupPath(from version: Int) -> String {
+        (path as NSString).deletingPathExtension + "-v\(max(version, 1))-backup.sqlite"
     }
 
     /// Version 1 kept Gmail's labels as one string per message and the bodies
     /// in the message row. Copies every message into the version 2 layout;
-    /// the local ID is the Gmail ID it already had. A full copy of the old
-    /// file is made first.
+    /// the local ID is the Gmail ID it already had.
     private func migrateFromVersion1() -> Bool {
-        if !FileManager.default.fileExists(atPath: backupPath) {
-            guard run("VACUUM INTO ?", [backupPath]) else { return false }
-        }
         guard exec("BEGIN") else { return false }
         let ok = exec("""
             ALTER TABLE messages RENAME TO messages_v1;
@@ -135,12 +144,28 @@ final class Store: @unchecked Sendable {
             """)
             && exec(Self.schema)
             && copyVersion1Messages()
-            && exec("DROP TABLE messages_v1; PRAGMA user_version = \(Self.schemaVersion);")
+            && exec("DROP TABLE messages_v1; PRAGMA user_version = 2;")
         guard ok, exec("COMMIT") else {
             exec("ROLLBACK")
             return false
         }
-        Log.write("store: migrated to version \(Self.schemaVersion); the previous database is kept at \(backupPath)")
+        Log.write("store: migrated to version 2")
+        return true
+    }
+
+    /// Version 3 records each account's provider and that provider's sync
+    /// position. Every account before it is Gmail.
+    private func migrateToVersion3() -> Bool {
+        let columns = Set(query("PRAGMA table_info(accounts)") { $0.text(1) ?? "" })
+        guard exec("BEGIN") else { return false }
+        let ok = (columns.contains("provider") || exec("ALTER TABLE accounts ADD COLUMN provider TEXT NOT NULL DEFAULT 'gmail'"))
+            && (columns.contains("sync_state") || exec("ALTER TABLE accounts ADD COLUMN sync_state TEXT"))
+            && exec("PRAGMA user_version = 3")
+        guard ok, exec("COMMIT") else {
+            exec("ROLLBACK")
+            return false
+        }
+        Log.write("store: migrated to version 3")
         return true
     }
 
@@ -183,10 +208,15 @@ final class Store: @unchecked Sendable {
 
     func accounts() -> [Account] {
         sync {
-            query("SELECT email, name, picture, history_id, imported_since, send_as FROM accounts ORDER BY position, email") { s in
+            query("""
+            SELECT email, name, picture, history_id, imported_since, send_as, provider, sync_state
+            FROM accounts ORDER BY position, email
+            """) { s in
                 Account(email: s.text(0) ?? "", name: s.text(1), pictureURL: s.text(2).flatMap(URL.init(string:)),
                         historyID: s.text(3), importedSince: s.double(4).map(Date.init(timeIntervalSince1970:)),
-                        sendAs: s.text(5).flatMap { try? JSONDecoder().decode([SendAs].self, from: Data($0.utf8)) } ?? [])
+                        sendAs: s.text(5).flatMap { try? JSONDecoder().decode([SendAs].self, from: Data($0.utf8)) } ?? [],
+                        provider: s.text(6).flatMap(ProviderKind.init(rawValue:)) ?? .gmail,
+                        syncState: s.text(7))
             }
         }
     }
@@ -195,12 +225,13 @@ final class Store: @unchecked Sendable {
         sync {
             let sendAs = (try? JSONEncoder().encode(a.sendAs)).map { String(decoding: $0, as: UTF8.self) }
             run("""
-            INSERT INTO accounts(email, name, picture, history_id, imported_since, send_as, position)
-            VALUES(?,?,?,?,?,?, (SELECT COALESCE(MAX(position),0)+1 FROM accounts))
+            INSERT INTO accounts(email, name, picture, history_id, imported_since, send_as, provider, sync_state, position)
+            VALUES(?,?,?,?,?,?,?,?, (SELECT COALESCE(MAX(position),0)+1 FROM accounts))
             ON CONFLICT(email) DO UPDATE SET name=excluded.name, picture=excluded.picture,
-              history_id=excluded.history_id, imported_since=excluded.imported_since, send_as=excluded.send_as
+              history_id=excluded.history_id, imported_since=excluded.imported_since, send_as=excluded.send_as,
+              provider=excluded.provider, sync_state=excluded.sync_state
             """, [a.email, a.name, a.pictureURL?.absoluteString, a.historyID,
-                  a.importedSince?.timeIntervalSince1970, sendAs])
+                  a.importedSince?.timeIntervalSince1970, sendAs, a.provider.rawValue, a.syncState])
         }
     }
 

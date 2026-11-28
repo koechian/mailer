@@ -8,6 +8,9 @@ struct ICloudSignInSheet: View {
     /// Signing an existing account in again: its address is fixed.
     var existing: Account?
     var onConnected: (Account) -> Void = { _ in }
+    /// Shown inside another sheet (the account chooser): Cancel goes back
+    /// to it, and signing in leaves the next step to it instead of closing.
+    var onBack: (() -> Void)?
 
     @State private var email = ""
     @State private var name = ""
@@ -57,7 +60,8 @@ struct ICloudSignInSheet: View {
             }
 
             HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(QuietButtonStyle(height: 34))
+                Button(onBack == nil ? "Cancel" : "Back") { if let onBack { onBack() } else { dismiss() } }
+                    .buttonStyle(QuietButtonStyle(height: 34))
                 Button(action: signIn) {
                     HStack(spacing: 8) {
                         if model.addingAccount { ProgressView().controlSize(.small) }
@@ -87,7 +91,7 @@ struct ICloudSignInSheet: View {
                 let account = try await model.connectICloud(
                     email: email, appleAccount: customDomain ? appleAccount : nil, password: password,
                     name: name.trimmingCharacters(in: .whitespaces))
-                dismiss()
+                if onBack == nil { dismiss() }
                 onConnected(account)
             } catch {
                 failure = error.localizedDescription

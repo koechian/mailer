@@ -7,8 +7,9 @@ struct SettingsView: View {
     @Bindable var prefs = Preferences.shared
     @State private var importFor: Account?
     @State private var removing: Account?
-    /// The iCloud sign-in sheet: a new account (nil inside), or one to sign in again.
+    /// The iCloud sign-in sheet, for signing an account in again.
     @State private var iCloudSheet: ICloudSheetRequest?
+    @State private var addingAccount = false
 
     private struct ICloudSheetRequest: Identifiable {
         var existing: Account?
@@ -30,27 +31,11 @@ struct SettingsView: View {
                         }
                     }
                     .card(radius: Theme.Radius.card)
-                    Button {
-                        Task { if let a = await model.connectAccount() { importFor = a } }
-                    } label: {
-                        HStack(spacing: 8) { IconView(.plus, size: 15); Text(model.addingAccount ? "Waiting for Google…" : "Add Gmail account") }
-                    }
-                    .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
-                    .disabled(model.addingAccount || !Config.isConfigured)
-                    Button { iCloudSheet = ICloudSheetRequest() } label: {
-                        HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add iCloud account") }
+                    Button { addingAccount = true } label: {
+                        HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add account") }
                     }
                     .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
                     .disabled(model.addingAccount)
-                    if MicrosoftAuth.isConfigured {
-                        Button {
-                            Task { if let a = await model.connectMicrosoft() { importFor = a } }
-                        } label: {
-                            HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add Outlook account") }
-                        }
-                        .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
-                        .disabled(model.addingAccount)
-                    }
                 }
 
                 section("Notifications") {
@@ -155,11 +140,8 @@ struct SettingsView: View {
         .task { model.refreshSignedOut() }
         .background(Theme.panel)
         .sheet(item: $importFor) { account in ImportSheet(model: model, account: account) }
-        .sheet(item: $iCloudSheet) { request in
-            ICloudSignInSheet(model: model, existing: request.existing) { account in
-                if request.existing == nil { importFor = account }
-            }
-        }
+        .sheet(item: $iCloudSheet) { request in ICloudSignInSheet(model: model, existing: request.existing) }
+        .sheet(isPresented: $addingAccount) { AddAccountSheet(model: model) }
         .confirmationDialog("Remove \(removing?.email ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove account", role: .destructive) {
                 if let removing { Task { await model.remove(removing) } }

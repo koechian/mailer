@@ -13,6 +13,7 @@ struct OnboardingView: View {
     /// A client ID was pasted and saved; Config is not observed, so this redraws.
     @State private var clientIDSaved = false
     @State private var addingICloud = false
+    @State private var addingAnother = false
 
     enum Step { case welcome, importMail, notifications, done }
 
@@ -33,6 +34,13 @@ struct OnboardingView: View {
                                         removal: .move(edge: .leading).combined(with: .opacity)))
             }
             .animation(Theme.Motion.spring, value: step)
+        }
+        .sheet(isPresented: $addingAnother) {
+            AddAccountSheet(model: model, offerImport: false) { account in
+                connected = account
+                range = .week
+                step = .importMail
+            }
         }
         .sheet(isPresented: $addingICloud) {
             ICloudSignInSheet(model: model) { account in
@@ -188,30 +196,11 @@ struct OnboardingView: View {
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.chip, style: .continuous).strokeBorder(Theme.line))
                 }
             }
-            Button {
-                Task {
-                    if let account = await model.connectAccount() {
-                        connected = account
-                        range = .week
-                        step = .importMail
-                    }
-                }
-            } label: {
-                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add another Gmail account") }
+            Button { addingAnother = true } label: {
+                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add another account") }
             }
             .buttonStyle(QuietButtonStyle(height: 38))
-            .disabled(!Config.isConfigured)
-            Button { addingICloud = true } label: {
-                HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add an iCloud account") }
-            }
-            .buttonStyle(QuietButtonStyle(height: 38))
-            if MicrosoftAuth.isConfigured {
-                Button(action: addMicrosoft) {
-                    HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add an Outlook account") }
-                }
-                .buttonStyle(QuietButtonStyle(height: 38))
-                .disabled(model.addingAccount)
-            }
+            .disabled(model.addingAccount)
             Button("Open inbox") { Preferences.shared.onboarded = true }
                 .buttonStyle(AccentButtonStyle())
                 .keyboardShortcut(.return, modifiers: [])

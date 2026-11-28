@@ -151,7 +151,13 @@ struct IMAPMailbox: Equatable, Sendable {
     var selectable: Bool { !attributes.contains("\\noselect") && !attributes.contains("\\nonexistent") }
 }
 
-/// What SELECT reports about the mailbox it opened.
+/// What COPY or MOVE reports about where the messages went.
+struct IMAPCopiedUIDs: Equatable, Sendable {
+    var uidValidity: UInt32
+    var uids: [UInt32: UInt32]
+}
+
+/// What SELECT or STATUS reports about a mailbox.
 struct IMAPMailboxStatus: Equatable, Sendable {
     var uidValidity: UInt32 = 0
     var uidNext: UInt32 = 0
@@ -232,16 +238,37 @@ enum IMAPResponse {
         if upper.hasSuffix(" EXISTS"), let n = Int(upper.dropFirst(2).prefix { $0.isNumber }) { status.exists = n }
     }
 
-    /// The new UIDs of copied messages from a tagged `[COPYUID v src dst]`,
-    /// as old UID → new UID.
-    static func copyUIDs(_ line: String) -> [UInt32: UInt32] {
+    /// The new UIDs of copied messages from a tagged `[COPYUID v src dst]`:
+    /// the target mailbox's UIDVALIDITY, and old UID → new UID.
+    static func copyUIDs(_ line: String) -> IMAPCopiedUIDs? {
         let upper = line.uppercased()
-        guard let r = upper.range(of: "[COPYUID "), let end = upper[r.upperBound...].firstIndex(of: "]") else { return [:] }
+        guard let r = upper.range(of: "[COPYUID "), let end = upper[r.upperBound...].firstIndex(of: "]") else { return nil }
         let parts = upper[r.upperBound..<end].split(separator: " ")
-        guard parts.count == 3 else { return [:] }
+        guard parts.count == 3, let validity = UInt32(parts[0]) else { return nil }
         let source = UIDSet.expand(String(parts[1])), target = UIDSet.expand(String(parts[2]))
-        guard source.count == target.count else { return [:] }
-        return Dictionary(zip(source, target), uniquingKeysWith: { first, _ in first })
+        guard source.count == target.count else { return nil }
+        return IMAPCopiedUIDs(uidValidity: validity, uids: Dictionary(zip(source, target), uniquingKeysWith: { first, _ in first }))
+    }
+
+    /// `* STATUS "INBOX" (MESSAGES 3 UIDNEXT 4 UIDVALIDITY 5 HIGHESTMODSEQ 6)`.
+    static func status(_ response: Data) throws -> IMAPMailboxStatus? {
+        let values = try IMAPTokenizer.values(response)
+        guard values.count >= 4, values[0] == .atom("*"), values[1].text?.uppercased() == "STATUS" else { return nil }
+        let items = values[3].items
+        var status = IMAPMailboxStatus()
+        var i = 0
+        while i + 1 < items.count {
+            let value = items[i + 1].number
+            switch items[i].text?.uppercased() {
+            case "MESSAGES": status.exists = Int(value ?? 0)
+            case "UIDNEXT": status.uidNext = UInt32(clamping: value ?? 0)
+            case "UIDVALIDITY": status.uidValidity = UInt32(clamping: value ?? 0)
+            case "HIGHESTMODSEQ": status.highestModseq = value
+            default: break
+            }
+            i += 2
+        }
+        return status
     }
 
     /// `17-Jul-1996 02:44:25 -0700`.

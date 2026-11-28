@@ -43,7 +43,28 @@ struct GmailProvider: MailProvider {
     func signOut() async { await GoogleAuth.shared.signOut(account) }
 
     func watch(onChange: @escaping @Sendable () async -> Void) async {
-        await LiveWatcher(email: account, onChange: onChange).run()
+        let email = account
+        await LiveWatcher(email: email, open: {
+            // The token first: a signed-out account then waits without
+            // opening a connection to Gmail each time.
+            let token = try await GoogleAuth.shared.accessToken(for: email)
+            let client = IMAPClient(email: email)
+            do {
+                try await client.connect()
+                do {
+                    try await client.authenticate(accessToken: token)
+                } catch IMAPError.authFailed {
+                    // A token that expired between refresh and use: get a new
+                    // one and try once more before backing off.
+                    await GoogleAuth.shared.invalidate(email)
+                    try await client.authenticate(accessToken: try await GoogleAuth.shared.accessToken(for: email))
+                }
+                return client
+            } catch {
+                await client.disconnect()
+                throw error
+            }
+        }, onChange: onChange).run()
     }
 
     // MARK: Incremental sync

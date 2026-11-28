@@ -7,6 +7,13 @@ struct SettingsView: View {
     @Bindable var prefs = Preferences.shared
     @State private var importFor: Account?
     @State private var removing: Account?
+    /// The iCloud sign-in sheet: a new account (nil inside), or one to sign in again.
+    @State private var iCloudSheet: ICloudSheetRequest?
+
+    private struct ICloudSheetRequest: Identifiable {
+        var existing: Account?
+        var id: String { existing?.email ?? "new" }
+    }
     @State private var notificationsAllowed: Bool?
     /// Sparkle keeps these; read when Settings opens.
     @State private var updatesChecked = false
@@ -30,6 +37,11 @@ struct SettingsView: View {
                     }
                     .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
                     .disabled(model.addingAccount || !Config.isConfigured)
+                    Button { iCloudSheet = ICloudSheetRequest() } label: {
+                        HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add iCloud account") }
+                    }
+                    .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
+                    .disabled(model.addingAccount)
                 }
 
                 section("Notifications") {
@@ -134,12 +146,17 @@ struct SettingsView: View {
         .task { model.refreshSignedOut() }
         .background(Theme.panel)
         .sheet(item: $importFor) { account in ImportSheet(model: model, account: account) }
+        .sheet(item: $iCloudSheet) { request in
+            ICloudSignInSheet(model: model, existing: request.existing) { account in
+                if request.existing == nil { importFor = account }
+            }
+        }
         .confirmationDialog("Remove \(removing?.email ?? "")?", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } })) {
             Button("Remove account", role: .destructive) {
                 if let removing { Task { await model.remove(removing) } }
             }
         } message: {
-            Text("Its mail is deleted from this Mac and Mailer is signed out of it. Nothing changes in Gmail.")
+            Text("Its mail is deleted from this Mac and Mailer is signed out of it. Nothing changes in \(removing?.provider.title ?? "the account").")
         }
     }
 
@@ -157,7 +174,11 @@ struct SettingsView: View {
                 }
             }
             Spacer()
-            if model.signedOut.contains(a.email) {
+            if model.signedOut.contains(a.email), a.provider == .icloud {
+                Button("Sign in again") { iCloudSheet = ICloudSheetRequest(existing: a) }
+                    .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.accent)
+                    .disabled(model.addingAccount)
+            } else if model.signedOut.contains(a.email) {
                 Button(model.addingAccount ? "Waiting for Google…" : "Sign in again") { Task { await model.signInAgain(a) } }
                     .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.accent)
                     .disabled(model.addingAccount || !Config.isConfigured)

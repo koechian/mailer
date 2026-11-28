@@ -79,8 +79,9 @@ enum MailProviders {
     /// The provider for an account.
     static func make(_ account: Account, events: SyncEvents = SyncEvents()) -> any MailProvider {
         switch account.provider {
-        // iCloud and Microsoft accounts cannot be added yet.
-        case .gmail, .icloud, .microsoft: GmailProvider(account: account.email, events: events)
+        case .icloud: ICloudProvider(account: account.email, events: events)
+        // Microsoft accounts cannot be added yet.
+        case .gmail, .microsoft: GmailProvider(account: account.email, events: events)
         }
     }
 

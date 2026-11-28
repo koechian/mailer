@@ -46,6 +46,8 @@ final class Store: @unchecked Sendable {
         queue.setSpecific(key: key, value: true)
         open()
         migrate()
+        // Added after version 3 shipped; creating it is a no-op once it exists.
+        exec("CREATE INDEX IF NOT EXISTS messages_message_id ON messages(account, message_id_header)")
     }
 
     deinit { sqlite3_close(db) }
@@ -80,6 +82,7 @@ final class Store: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS messages_date ON messages(date DESC);
     CREATE INDEX IF NOT EXISTS messages_thread ON messages(account, thread_id);
     CREATE INDEX IF NOT EXISTS messages_inbox ON messages(date DESC) WHERE in_inbox = 1;
+    CREATE INDEX IF NOT EXISTS messages_message_id ON messages(account, message_id_header);
     CREATE TABLE IF NOT EXISTS message_bodies(
         message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE, text TEXT, html TEXT);
     CREATE TABLE IF NOT EXISTS message_tags(
@@ -404,6 +407,39 @@ final class Store: @unchecked Sendable {
     }
 
     func remoteID(for localID: String) -> String? { remoteIDs(for: [localID])[localID] }
+
+    /// Every provider ID of an account starting with `prefix`, with its local
+    /// ID. An IMAP provider's IDs start with the folder and UIDVALIDITY, so
+    /// this lists what the Mac holds of one folder. A range over the primary
+    /// key, so it stays fast however much mail there is.
+    func remoteIDs(account: String, prefix: String) -> [String: String] {
+        sync {
+            Dictionary(query("""
+                SELECT remote_id, message_id FROM message_remote
+                WHERE account=? AND remote_id >= ? AND remote_id < ?
+                """, [account, prefix, prefix + "\u{10FFFF}"]) { ($0.text(0) ?? "", $0.text(1) ?? "") },
+                uniquingKeysWith: { first, _ in first })
+        }
+    }
+
+    /// Points a message at its new provider ID (an IMAP message moved to
+    /// another folder gets a new UID), keeping its local ID.
+    func remap(account: String, from old: String, to new: String) {
+        sync { run("UPDATE OR REPLACE message_remote SET remote_id=? WHERE account=? AND remote_id=?", [new, account, old]) }
+    }
+
+    /// The conversation of the first stored message whose Message-ID is one
+    /// of `messageIDs`: for providers without thread IDs, a reply joins the
+    /// conversation of the mail it answers.
+    func threadID(account: String, messageIDs: [String]) -> String? {
+        guard !messageIDs.isEmpty else { return nil }
+        return sync {
+            query("""
+                SELECT thread_id FROM messages
+                WHERE account=? AND message_id_header IN (SELECT value FROM json_each(?)) LIMIT 1
+                """, [account, Self.json(messageIDs)]) { $0.text(0) }.first ?? nil
+        }
+    }
 
     /// The provider IDs of the messages the store has in a conversation.
     func threadRemoteIDs(_ threadID: String, account: String) -> Set<String> {

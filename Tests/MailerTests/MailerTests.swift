@@ -917,3 +917,28 @@ final class ConfigTests: XCTestCase {
         XCTAssertFalse(Config.isValidClientID(".apps.googleusercontent.com"))
     }
 }
+
+final class SenderTickTests: XCTestCase {
+    private func parse(_ headers: String, trusted: [String]) -> Message {
+        MessageParser.parse(mime: Data((headers + "\r\n\r\nHi").utf8), remoteID: "r", threadID: "t", state: MailState(),
+                            receivedAt: nil, account: "me@icloud.com", trustedAuthServers: trusted).message
+    }
+
+    func testICloudWritesOneHeaderPerCheck() {
+        let headers = """
+        From: news@example.com\r
+        Authentication-Results: bimi.icloud.com; bimi=skipped\r
+        Authentication-Results: dmarc.icloud.com; dmarc=pass header.from=example.com\r
+        Authentication-Results: dkim-verifier.icloud.com; dkim=pass\r
+        Authentication-Results: spf.icloud.com; spf=pass
+        """
+        XCTAssertTrue(parse(headers, trusted: ["icloud.com"]).verified)
+        XCTAssertFalse(parse(headers, trusted: []).verified, "without trusted servers only the topmost header counts")
+    }
+
+    func testAHeaderFromAnotherServerIsNotTrusted() {
+        let forged = "From: bank@example.com\r\nAuthentication-Results: dmarc.icloud.com.evil.example; dmarc=pass\r\n"
+            + "Authentication-Results: mx.evil.example; dmarc=pass"
+        XCTAssertFalse(parse(forged, trusted: ["icloud.com"]).verified)
+    }
+}

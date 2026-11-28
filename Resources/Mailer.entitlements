@@ -2,8 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Hardened runtime, no sandbox: Mailer talks only to Google
-         (Gmail API, IMAP IDLE, People API, the sign-in page). -->
+    <!-- Hardened runtime, no sandbox. Mailer talks to the mail providers
+         (Google, iCloud, Microsoft) and reads photos from Contacts, which
+         the hardened runtime only allows with this entitlement. -->
     <key>com.apple.security.network.client</key><true/>
+    <key>com.apple.security.personal-information.addressbook</key><true/>
 </dict>
 </plist>

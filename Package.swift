@@ -55,6 +55,7 @@ let package = Package(
                 .linkedFramework("UserNotifications"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("Network"),
+                .linkedFramework("Contacts"),
                 // Sparkle.framework is copied into Contents/Frameworks by build.sh.
                 .unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"]),
                 // Weak: Apple's model exists only from macOS 26.

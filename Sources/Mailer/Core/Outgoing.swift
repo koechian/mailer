@@ -15,6 +15,15 @@ struct Draft: Equatable, Identifiable {
     var inReplyTo: String?
     var references: String?
     var attachments: [URL] = []
+    var messageToken = UUID().uuidString.lowercased()
+
+    /// Set here rather than left to the server, so a provider can find the
+    /// sent copy again (iCloud may or may not file one in Sent itself). On
+    /// the sending address's domain, as mail clients do.
+    var messageID: String {
+        let domain = from.email.split(separator: "@").last.map(String.init) ?? "mailer.local"
+        return "<\(messageToken)@\(domain)>"
+    }
 
     var recipients: [String] { Self.split(to) + Self.split(cc) }
     var isSendable: Bool { !Self.split(to).isEmpty }
@@ -74,6 +83,7 @@ struct Draft: Equatable, Identifiable {
         if !Self.split(cc).isEmpty { lines.append("Cc: \(Self.split(cc).joined(separator: ", "))") }
         lines.append("Subject: \(Self.encodeWord(subject))")
         lines.append("Date: \(Self.rfc2822(date))")
+        lines.append("Message-ID: \(messageID)")
         lines.append("MIME-Version: 1.0")
         if let inReplyTo { lines.append("In-Reply-To: \(inReplyTo)") }
         if let references, !references.isEmpty { lines.append("References: \(references)") }

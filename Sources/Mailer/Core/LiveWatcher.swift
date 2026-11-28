@@ -7,27 +7,12 @@ import Foundation
 ///
 /// Gmail drops an idle connection after about 29 minutes, so IDLE is renewed
 /// every 9; a dropped connection is retried with a growing pause.
-actor LiveWatcher {
-    private let email: String
-    private let onChange: @Sendable () async -> Void
-    private var task: Task<Void, Never>?
+struct LiveWatcher {
+    let email: String
+    let onChange: @Sendable () async -> Void
 
-    init(email: String, onChange: @escaping @Sendable () async -> Void) {
-        self.email = email
-        self.onChange = onChange
-    }
-
-    func start() {
-        guard task == nil else { return }
-        task = Task { await self.loop() }
-    }
-
-    func stop() {
-        task?.cancel()
-        task = nil
-    }
-
-    private func loop() async {
+    /// Watches until the calling task is cancelled.
+    func run() async {
         var backoff: UInt64 = 2
         while !Task.isCancelled {
             let client = IMAPClient(email: email)

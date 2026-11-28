@@ -174,7 +174,7 @@ final class AppModel {
     }
 
     func refreshSignedOut() {
-        signedOut = Set(accounts.map(\.email).filter { !GoogleAuth.shared.hasToken(for: $0) })
+        signedOut = Set(accounts.filter { !MailProviders.make($0).isSignedIn() }.map(\.email))
     }
 
     /// Signs an existing account in again. Its mail and sync position stay,
@@ -215,13 +215,16 @@ final class AppModel {
             case .all: "Everything"
             }
         }
-        var query: String? {
+        /// The oldest arrival time to import; nil imports everything.
+        var since: Date? {
+            let calendar = Calendar.current
+            let now = Date()
             switch self {
-            case .none, .all: nil
-            case .week: "newer_than:7d"
-            case .month: "newer_than:30d"
-            case .quarter: "newer_than:3m"
-            case .year: "newer_than:1y"
+            case .none, .all: return nil
+            case .week: return calendar.date(byAdding: .day, value: -7, to: now)
+            case .month: return calendar.date(byAdding: .day, value: -30, to: now)
+            case .quarter: return calendar.date(byAdding: .month, value: -3, to: now)
+            case .year: return calendar.date(byAdding: .year, value: -1, to: now)
             }
         }
     }
@@ -231,7 +234,7 @@ final class AppModel {
         importProgress[email] = .init(done: 0, total: 0)
         Task {
             do {
-                try await SyncEngine.shared.importMessages(email, query: range.query) { p in
+                try await SyncEngine.shared.importMessages(email, since: range.since) { p in
                     await MainActor.run { AppModel.shared.importProgress[email] = p }
                 }
                 if var a = store.accounts().first(where: { $0.email == email }) {
@@ -249,7 +252,7 @@ final class AppModel {
 
     func remove(_ account: Account) async {
         await SyncEngine.shared.stopLive(account.email)
-        await GoogleAuth.shared.signOut(account.email)
+        await MailProviders.make(account).signOut()
         store.removeAccount(account.email)
         accounts = store.accounts()
         if accountFilter == account.email { accountFilter = nil }
@@ -257,6 +260,11 @@ final class AppModel {
     }
 
     func account(_ email: String) -> Account? { accounts.first { $0.email == email } }
+
+    /// The provider that serves an account's mail.
+    func provider(_ email: String) -> any MailProvider {
+        account(email).map { MailProviders.make($0) } ?? MailProviders.make(email)
+    }
 
     /// The rail's Inbox and account icons: straight to that Inbox (all
     /// accounts when nil), leaving search, select mode or another tab.
@@ -539,11 +547,11 @@ final class AppModel {
     /// What an edit does to each message, as the provider will report it.
     /// Messages it leaves as they were are dropped.
     private func changes(_ messages: [Message], _ edit: (inout MailState) -> Void) -> [StateChange] {
-        messages.compactMap { m in
+        let providers = Dictionary(accounts.map { ($0.email, MailProviders.make($0)) }, uniquingKeysWith: { first, _ in first })
+        return messages.compactMap { m in
             var state = m.state
             edit(&state)
-            // Every account is Gmail for now; the provider step routes this.
-            state = GmailMapping.normalised(state, to: m.to, account: m.account)
+            state = (providers[m.account] ?? MailProviders.make(m.account)).normalised(state, to: m.to)
             return state == m.state ? nil : StateChange(id: m.id, account: m.account, before: m.state, after: state)
         }
     }
@@ -557,12 +565,14 @@ final class AppModel {
         scheduleReload()
         guard !isDemo else { return nil }
         let remote = store.remoteIDs(for: changes.map(\.id))
+        let providers = Dictionary(accounts.map { ($0.email, MailProviders.make($0)) }, uniquingKeysWith: { first, _ in first })
         return Task {
             await earlier?.value
             for c in changes {
                 guard let remoteID = remote[c.id] else { continue }
-                do { try await GmailMapping.push(from: c.before, to: c.after, remoteID: remoteID, account: c.account) }
-                catch { self.error = "Couldn't update Gmail: \(error.localizedDescription)" }
+                let provider = providers[c.account] ?? MailProviders.make(c.account)
+                do { try await provider.push(from: c.before, to: c.after, remoteID: remoteID) }
+                catch { self.error = "Couldn't update \(self.account(c.account)?.provider.title ?? "your mail"): \(error.localizedDescription)" }
             }
         }
     }
@@ -702,7 +712,7 @@ final class AppModel {
             if self.isDemo { self.toast = Toast(text: "Sent"); return }
             do {
                 let mime = try draft.mime()
-                _ = try await GmailAPI(email: draft.account).sendRaw(mime, threadID: draft.threadID)
+                try await self.provider(draft.account).send(mime, threadID: draft.threadID)
                 self.toast = Toast(text: "Sent")
                 await SyncEngine.shared.sync(draft.account)
             } catch {
@@ -724,10 +734,10 @@ final class AppModel {
     /// An attachment's bytes, fetched from the provider.
     func attachmentData(_ a: Attachment, of m: Message) async throws -> Data {
         if isDemo { return Data("Demo attachment".utf8) }
-        guard let aid = a.attachmentID, let remoteID = store.remoteID(for: m.id) else {
+        guard let remoteID = store.remoteID(for: m.id) else {
             throw MailerError("\(a.filename) can't be downloaded.")
         }
-        return try await GmailAPI(email: m.account).attachment(messageID: remoteID, attachmentID: aid)
+        return try await provider(m.account).attachmentData(a, remoteID: remoteID)
     }
 
     // MARK: Export for AI

@@ -1,11 +1,10 @@
 import Foundation
 import Network
 
-// Adapted from OpenOTP's IMAPClient (MIT, © 2026 jeninh — see
-// Sources/OTPCore/LICENSE-OpenOTP.txt). Mailer signs in with the account's
-// Google OAuth token (SASL XOAUTH2) instead of an app password, and uses IMAP
-// only for IDLE: the moment Gmail says the inbox changed, the sync engine asks
-// the Gmail API what changed.
+// Started from OpenOTP's IMAPClient (MIT, © 2026 jeninh — see
+// Sources/OTPCore/LICENSE-OpenOTP.txt). Gmail uses it only for IDLE, signed
+// in with the account's Google token (SASL XOAUTH2); iCloud uses it for all
+// of its mail, signed in with an app-specific password (SASL PLAIN).
 
 enum IMAPError: Error, LocalizedError {
     case connectionFailed(String)
@@ -23,10 +22,15 @@ enum IMAPError: Error, LocalizedError {
     }
 }
 
+/// One IMAP connection. Commands run one at a time: a call made while
+/// another is waiting for the server queues behind it, so the connection's
+/// conversation never interleaves.
 actor IMAPClient {
     private let host: String
     private let port: UInt16
     private let email: String
+    /// Plain TCP only for the tests' local server; every real server is TLS.
+    private let useTLS: Bool
 
     private var connection: NWConnection?
     private var buffer = Data()
@@ -37,18 +41,24 @@ actor IMAPClient {
     /// time a server refuses it, so the source falls back to interval polling.
     private(set) var idleSupported = true
     private var idleDoneSent = false
+    /// What the server said it can do, uppercased; refreshed after sign-in,
+    /// since servers (iCloud among them) list most extensions only then.
+    private(set) var capabilities: Set<String> = []
 
-    init(host: String = "imap.gmail.com", port: UInt16 = 993, email: String) {
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    init(host: String = "imap.gmail.com", port: UInt16 = 993, email: String, useTLS: Bool = true) {
         self.host = host
         self.port = port
         self.email = email
+        self.useTLS = useTLS
     }
 
     var isConnected: Bool { connection != nil }
 
     func connect() async throws {
-        let tls = NWProtocolTLS.Options()
-        let params = NWParameters(tls: tls)
+        let params = useTLS ? NWParameters(tls: NWProtocolTLS.Options()) : .tcp
         let conn = NWConnection(host: NWEndpoint.Host(host),
                                 port: NWEndpoint.Port(rawValue: port)!,
                                 using: params)
@@ -75,7 +85,8 @@ actor IMAPClient {
             }
         }
         conn.stateUpdateHandler = nil
-        _ = try await readLine() // server greeting
+        let greeting = String(decoding: try await readResponse(), as: UTF8.self)
+        capabilities = IMAPResponse.capabilities(greeting) ?? []
     }
 
     func disconnect() {
@@ -84,43 +95,176 @@ actor IMAPClient {
         buffer.removeAll()
     }
 
+    // MARK: Signing in
+
     /// SASL XOAUTH2 with the account's Google access token. A NO/BAD here is an
     /// authentication failure (expired or revoked), kept apart from a network
     /// hiccup so the watcher refreshes the token instead of hammering.
     func authenticate(accessToken: String) async throws {
         let sasl = Data("user=\(email)\u{01}auth=Bearer \(accessToken)\u{01}\u{01}".utf8).base64EncodedString()
+        try await signIn("AUTHENTICATE XOAUTH2 \(sasl)")
+    }
+
+    /// SASL PLAIN (RFC 4616) with a password, sent in the first message
+    /// (SASL-IR). iCloud answers a wrong, mistyped or revoked password the
+    /// same way, `NO [AUTHENTICATIONFAILED]`, then closes the connection.
+    func login(username: String, password: String) async throws {
+        let sasl = Data("\u{0}\(username)\u{0}\(password)".utf8).base64EncodedString()
+        try await signIn("AUTHENTICATE PLAIN \(sasl)")
+    }
+
+    private func signIn(_ command: String) async throws {
         do {
-            try await command("AUTHENTICATE XOAUTH2 \(sasl)")
+            let result = try await execute(command, timeout: 30)
+            if let listed = IMAPResponse.capabilities(result.status) ?? result.untagged.lazy.compactMap({
+                IMAPResponse.capabilities(String(decoding: $0, as: UTF8.self))
+            }).first {
+                capabilities = listed
+            } else {
+                try await refreshCapabilities()
+            }
         } catch IMAPError.commandFailed(let m) {
             throw IMAPError.authFailed(m)
         }
     }
 
+    func refreshCapabilities() async throws {
+        let result = try await execute("CAPABILITY")
+        for line in result.untagged {
+            if let listed = IMAPResponse.capabilities(String(decoding: line, as: UTF8.self)) { capabilities = listed }
+        }
+    }
+
+    // MARK: Mailboxes
+
+    /// Every mailbox, with its attributes (`\sent`, `\trash`, `\noselect`…),
+    /// names decoded from modified UTF-7.
+    func listMailboxes() async throws -> [IMAPMailbox] {
+        let result = try await execute(#"LIST "" "*""#)
+        return result.untagged.compactMap { try? IMAPResponse.list($0) }
+    }
+
+    /// Opens a mailbox, with CONDSTORE when the server has it so that
+    /// `HIGHESTMODSEQ` comes back.
+    @discardableResult
+    func select(_ mailbox: String) async throws -> IMAPMailboxStatus {
+        let condstore = capabilities.contains("CONDSTORE")
+        let result = try await execute("SELECT \(Self.mailboxName(mailbox))\(condstore ? " (CONDSTORE)" : "")")
+        var status = IMAPMailboxStatus()
+        for line in result.untagged { IMAPResponse.apply(String(decoding: line, as: UTF8.self), to: &status) }
+        return status
+    }
+
     func selectInboxUIDNext() async throws -> UInt32 {
-        let lines = try await command("SELECT \"INBOX\"")
-        for line in lines {
-            if let r = line.range(of: "[UIDNEXT ") {
-                let rest = line[r.upperBound...]
-                let digits = rest.prefix { $0.isNumber }
-                if let v = UInt32(digits) { return v }
+        try await select("INBOX").uidNext
+    }
+
+    // MARK: Messages
+
+    /// UIDs in the open mailbox matching `criteria` (`ALL`, `SINCE 1-Nov-2026`).
+    /// iCloud leaves out the untagged SEARCH line when nothing matches.
+    func searchUIDs(_ criteria: String) async throws -> [UInt32] {
+        let result = try await execute("UID SEARCH \(criteria)")
+        return result.untagged.compactMap { try? IMAPResponse.search($0) }.flatMap { $0 }
+    }
+
+    func searchUIDs(fromUID: UInt32) async throws -> [UInt32] {
+        try await searchUIDs("UID \(fromUID):*").filter { $0 >= fromUID }
+    }
+
+    /// FETCH for a set of UIDs. `items` is the list inside the parentheses
+    /// (`UID FLAGS BODY.PEEK[]`); `changedSince` adds CONDSTORE's
+    /// CHANGEDSINCE. A response that cannot be read is skipped and logged
+    /// rather than failing the rest: iCloud occasionally sends malformed
+    /// ones.
+    func fetch(_ uids: [UInt32], items: String, changedSince: UInt64? = nil, timeout: TimeInterval = 120) async throws -> [IMAPFetchedMessage] {
+        guard !uids.isEmpty else { return [] }
+        return try await fetch(set: UIDSet.format(uids), items: items, changedSince: changedSince, timeout: timeout)
+    }
+
+    /// FETCH for a UID set written out (`1:*`).
+    func fetch(set: String, items: String, changedSince: UInt64? = nil, timeout: TimeInterval = 120) async throws -> [IMAPFetchedMessage] {
+        let modifier = changedSince.map { " (CHANGEDSINCE \($0))" } ?? ""
+        let result = try await execute("UID FETCH \(set) (\(items))\(modifier)", timeout: timeout)
+        var out: [IMAPFetchedMessage] = []
+        for response in result.untagged {
+            do {
+                if let m = try IMAPResponse.fetch(response), m.uid != nil { out.append(m) }
+            } catch {
+                Log.warning("imap \(host): skipped an unreadable FETCH response — \(error)")
             }
         }
-        return 1
+        return out
+    }
+
+    func fetchRaw(uid: UInt32) async throws -> Data? {
+        try await fetch([uid], items: "UID BODY.PEEK[]").first?.sections["BODY[]"]
+    }
+
+    /// Adds or removes flags (`\Seen`, `\Flagged`, `\Deleted`) without
+    /// asking for the new flags back.
+    func store(_ uids: [UInt32], add: Bool, flags: [String]) async throws {
+        guard !uids.isEmpty, !flags.isEmpty else { return }
+        try await execute("UID STORE \(UIDSet.format(uids)) \(add ? "+" : "-")FLAGS.SILENT (\(flags.joined(separator: " ")))")
+    }
+
+    /// Copies messages to another mailbox. Returns old UID → new UID when
+    /// the server reports them (UIDPLUS's COPYUID).
+    func copy(_ uids: [UInt32], to mailbox: String) async throws -> [UInt32: UInt32] {
+        guard !uids.isEmpty else { return [:] }
+        let result = try await execute("UID COPY \(UIDSet.format(uids)) \(Self.mailboxName(mailbox))")
+        return IMAPResponse.copyUIDs(result.status)
+    }
+
+    /// Moves messages: MOVE where the server has it, otherwise copy, mark
+    /// deleted and expunge just those (iCloud has no MOVE). Returns old UID
+    /// → new UID when the server reports them.
+    func move(_ uids: [UInt32], to mailbox: String) async throws -> [UInt32: UInt32] {
+        guard !uids.isEmpty else { return [:] }
+        if capabilities.contains("MOVE") {
+            let result = try await execute("UID MOVE \(UIDSet.format(uids)) \(Self.mailboxName(mailbox))")
+            return result.untagged.lazy.map { IMAPResponse.copyUIDs(String(decoding: $0, as: UTF8.self)) }.first { !$0.isEmpty }
+                ?? IMAPResponse.copyUIDs(result.status)
+        }
+        let moved = try await copy(uids, to: mailbox)
+        try await store(uids, add: true, flags: ["\\Deleted"])
+        try await expunge(uids)
+        return moved
+    }
+
+    /// Removes deleted messages: only these UIDs where the server has
+    /// UIDPLUS, otherwise every deleted message in the mailbox.
+    func expunge(_ uids: [UInt32]) async throws {
+        if capabilities.contains("UIDPLUS") {
+            try await execute("UID EXPUNGE \(UIDSet.format(uids))")
+        } else {
+            try await execute("EXPUNGE")
+        }
+    }
+
+    /// Saves a message into a mailbox (a sent copy into Sent).
+    func append(_ message: Data, to mailbox: String, flags: [String]) async throws {
+        try await execute("APPEND \(Self.mailboxName(mailbox)) (\(flags.joined(separator: " "))) {\(message.count)}",
+                          literal: message, timeout: 120)
     }
 
     func noop() async throws {
-        try await command("NOOP")
+        try await execute("NOOP")
     }
+
+    // MARK: IDLE
 
     /// RFC 2177 IDLE. Enters IDLE and blocks until the server reports mailbox
     /// activity (an untagged EXISTS/RECENT/EXPUNGE) or `maxSeconds` elapses,
     /// then sends DONE and returns once the IDLE command completes. The caller
-    /// re-runs its UID search afterward to fetch whatever arrived.
+    /// re-runs its sync afterward to fetch whatever arrived.
     ///
     /// If the server refuses IDLE (a tagged reply instead of the `+` idling
     /// continuation), `idleSupported` is set false and the call returns at once
     /// so the source can fall back to interval polling.
     func idle(maxSeconds: TimeInterval) async throws {
+        await acquire()
+        defer { release() }
         guard connection != nil else { throw IMAPError.notConnected }
         let tag = nextTag()
         idleDoneSent = false
@@ -128,7 +272,7 @@ actor IMAPClient {
 
         // Wait for the "+ idling" continuation before we're allowed to DONE.
         while true {
-            let line = try await readLine()
+            let line = String(decoding: try await readResponse(), as: UTF8.self)
             if line.hasPrefix("+") { break }
             if line.hasPrefix("\(tag) ") { idleSupported = false; return }
             // ignore stray untagged status lines before the continuation
@@ -143,11 +287,11 @@ actor IMAPClient {
         defer { timeout.cancel() }
 
         while true {
-            let line = try await readLine()
+            let line = String(decoding: try await readResponse(), as: UTF8.self)
             if line.hasPrefix("\(tag) ") { break }          // IDLE completed
             if line.hasPrefix("* ") {
                 let up = line.uppercased()
-                if up.contains(" EXISTS") || up.contains(" RECENT") || up.contains(" EXPUNGE") {
+                if up.contains(" EXISTS") || up.contains(" RECENT") || up.contains(" EXPUNGE") || up.contains(" FETCH") {
                     await sendDoneOnce()                     // new activity → leave IDLE now
                 }
             }
@@ -162,58 +306,67 @@ actor IMAPClient {
         try? await send("DONE\r\n")
     }
 
-    func searchUIDs(fromUID: UInt32) async throws -> [UInt32] {
-        let lines = try await command("UID SEARCH UID \(fromUID):*")
-        var uids: [UInt32] = []
-        for line in lines where line.uppercased().contains("SEARCH") {
-            let parts = line.split(separator: " ")
-            for p in parts { if let v = UInt32(p), v >= fromUID { uids.append(v) } }
-        }
-        return uids
+    // MARK: Command plumbing
+
+    struct Result: Sendable {
+        /// Each untagged response, literals included.
+        var untagged: [Data]
+        /// The tagged completion line, without the tag.
+        var status: String
     }
 
-    func fetchRaw(uid: UInt32) async throws -> Data? {
-        let tag = nextTag()
-        try await send("\(tag) UID FETCH \(uid) BODY.PEEK[]\r\n")
-        var message: Data?
-        while true {
-            let line = try await readLine()
-            if let size = literalSize(line) {
-                message = try await readBytes(size)
-                continue
-            }
-            if line.hasPrefix("\(tag) ") {
-                if line.uppercased().contains(" OK") { break }
-                throw IMAPError.commandFailed(line)
-            }
-        }
-        return message
-    }
-
-    // MARK: - Command plumbing
-
+    /// Sends one command and collects its untagged responses until the
+    /// tagged completion. A `NO` or `BAD` throws `commandFailed`. With a
+    /// `literal`, the command must end in `{n}`: the literal is sent once the
+    /// server says to continue. Past `timeout` the connection is closed,
+    /// which ends the wait with an error; a server that stops answering
+    /// would otherwise hold the connection forever.
     @discardableResult
-    private func command(_ cmd: String) async throws -> [String] {
+    func execute(_ command: String, literal: Data? = nil, timeout: TimeInterval = 60) async throws -> Result {
+        await acquire()
+        defer { release() }
+        guard connection != nil else { throw IMAPError.notConnected }
+        let watchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            await self?.disconnect()
+        }
+        defer { watchdog.cancel() }
+
         let tag = nextTag()
-        try await send("\(tag) \(cmd)\r\n")
-        var lines: [String] = []
+        try await send("\(tag) \(command)\r\n")
+        var pendingLiteral = literal
+        var untagged: [Data] = []
         while true {
-            let line = try await readLine()
-            lines.append(line)
-            // A failed XOAUTH2 answers with a "+ <error>" challenge and waits
-            // for an empty reply before sending the tagged NO.
-            if line.hasPrefix("+") { try await send("\r\n"); continue }
-            if let size = literalSize(line) {
-                _ = try await readBytes(size)
+            let response = try await readResponse()
+            if response.first == UInt8(ascii: "+") {
+                if let data = pendingLiteral {
+                    pendingLiteral = nil
+                    try await send(data + Data("\r\n".utf8))
+                } else {
+                    // A failed XOAUTH2 answers with a "+ <error>" challenge and
+                    // waits for an empty reply before the tagged NO; iCloud
+                    // also asks to continue once more after an APPEND literal.
+                    try await send("\r\n")
+                }
                 continue
             }
-            if line.hasPrefix("\(tag) ") {
-                let upper = line.uppercased()
-                if upper.contains(" OK") { break }
-                throw IMAPError.commandFailed(line)
+            if response.starts(with: Data("\(tag) ".utf8)) {
+                let status = String(decoding: response.dropFirst(tag.count + 1), as: UTF8.self)
+                if status.uppercased().hasPrefix("OK") { return Result(untagged: untagged, status: status) }
+                throw IMAPError.commandFailed(status)
             }
+            untagged.append(response)
         }
-        return lines
+    }
+
+    private func acquire() async {
+        guard busy else { busy = true; return }
+        await withCheckedContinuation { waiting.append($0) }
+    }
+
+    private func release() {
+        if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
     }
 
     private func nextTag() -> String {
@@ -221,31 +374,49 @@ actor IMAPClient {
         return "A\(tagCounter)"
     }
 
-    private func quoted(_ s: String) -> String {
-        "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+    /// A mailbox name as a quoted string in modified UTF-7.
+    static func mailboxName(_ name: String) -> String {
+        let encoded = ModifiedUTF7.encode(name)
+        return "\"" + encoded.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
 
-    private func literalSize(_ line: String) -> Int? {
-        guard line.hasSuffix("}"), let open = line.lastIndex(of: "{") else { return nil }
-        let inside = line[line.index(after: open)..<line.index(before: line.endIndex)]
-        return Int(inside)
+    private static func literalSize(_ line: Data) -> Int? {
+        guard line.last == UInt8(ascii: "}"), let open = line.lastIndex(of: UInt8(ascii: "{")) else { return nil }
+        let digits = line[line.index(after: open)..<line.index(before: line.endIndex)].filter { $0 != UInt8(ascii: "+") }
+        return Int(String(decoding: digits, as: UTF8.self))
     }
 
-    private func send(_ s: String) async throws {
+    private func send(_ s: String) async throws { try await send(Data(s.utf8)) }
+
+    private func send(_ data: Data) async throws {
         guard let conn = connection else { throw IMAPError.notConnected }
         try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-            conn.send(content: Data(s.utf8), completion: .contentProcessed { error in
+            conn.send(content: data, completion: .contentProcessed { error in
                 if let error { cont.resume(throwing: error) } else { cont.resume() }
             })
         }
     }
 
-    private func readLine() async throws -> String {
+    /// One whole response: its line, and for each `{n}` that ends a line, the
+    /// literal's bytes and the line that continues after it. The CRLF after
+    /// each `{n}` is kept so the tokenizer can read the literal in place.
+    private func readResponse() async throws -> Data {
+        var out = Data()
+        while true {
+            let line = try await readLine()
+            out.append(line)
+            guard let size = Self.literalSize(line) else { return out }
+            out.append(contentsOf: [0x0D, 0x0A])
+            out.append(try await readBytes(size))
+        }
+    }
+
+    private func readLine() async throws -> Data {
         while true {
             if let r = buffer.firstRange(of: Data([0x0D, 0x0A])) {
-                let lineData = buffer.subdata(in: buffer.startIndex..<r.lowerBound)
+                let line = buffer.subdata(in: buffer.startIndex..<r.lowerBound)
                 buffer.removeSubrange(buffer.startIndex..<r.upperBound)
-                return String(data: lineData, encoding: .utf8) ?? String(decoding: lineData, as: UTF8.self)
+                return line
             }
             try await fill()
         }
@@ -261,7 +432,7 @@ actor IMAPClient {
     private func fill() async throws {
         guard let conn = connection else { throw IMAPError.notConnected }
         let chunk: Data = try await withCheckedThrowingContinuation { cont in
-            conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { data, _, isComplete, error in
+            conn.receive(minimumIncompleteLength: 1, maximumLength: 262_144) { data, _, isComplete, error in
                 if let error { cont.resume(throwing: error); return }
                 if let data, !data.isEmpty { cont.resume(returning: data); return }
                 if isComplete { cont.resume(throwing: IMAPError.connectionFailed("closed")); return }

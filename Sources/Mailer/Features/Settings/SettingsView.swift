@@ -42,6 +42,15 @@ struct SettingsView: View {
                     }
                     .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
                     .disabled(model.addingAccount)
+                    if MicrosoftAuth.isConfigured {
+                        Button {
+                            Task { if let a = await model.connectMicrosoft() { importFor = a } }
+                        } label: {
+                            HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add Outlook account") }
+                        }
+                        .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
+                        .disabled(model.addingAccount)
+                    }
                 }
 
                 section("Notifications") {
@@ -174,7 +183,13 @@ struct SettingsView: View {
                 }
             }
             Spacer()
-            if model.signedOut.contains(a.email), a.provider == .icloud {
+            if model.signedOut.contains(a.email), a.provider == .microsoft {
+                Button(model.addingAccount ? "Waiting for Microsoft…" : "Sign in again") {
+                    Task { _ = await model.connectMicrosoft(existing: a) }
+                }
+                .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.accent)
+                .disabled(model.addingAccount || !MicrosoftAuth.isConfigured)
+            } else if model.signedOut.contains(a.email), a.provider == .icloud {
                 Button("Sign in again") { iCloudSheet = ICloudSheetRequest(existing: a) }
                     .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.accent)
                     .disabled(model.addingAccount)

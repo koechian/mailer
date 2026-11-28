@@ -4,8 +4,8 @@
 
 A fast, private mail app for the Mac. Native SwiftUI, with no server in between: each account
 talks straight to its provider, and your mail is kept in a small database on your Mac, so
-opening, switching and searching never wait on the network. Gmail today; iCloud and Microsoft
-are next.
+opening, switching and searching never wait on the network. Gmail, iCloud and personal
+Outlook.com accounts.
 
 Mailer is a fork of [Postline](https://github.com/oiharshit/postline) by Harshit Maurya, taken
 in its own direction: more providers, mail sorted before you see it, and AI that works with
@@ -43,6 +43,11 @@ Needs macOS 15 or later on an Apple silicon Mac.
 - **Swipe and batch.** Two-finger swipe right to archive, left to Trash. **⌘-click**,
   **⇧-click** or **⌘A** to pick several, then archive, delete or mark them read together.
   Everything can be undone with ⌘Z.
+- **Gmail, iCloud and Outlook.** iCloud signs in with an app-specific password and syncs over
+  IMAP, its Inbox checked every few seconds on a connection kept open; Outlook.com, Hotmail and
+  Live accounts sync through Microsoft Graph, with Focused Inbox as Inbox and Other. Microsoft
+  365 work and school accounts aren't supported: their administrators now have to approve any
+  app that reads mail.
 - **Several accounts**, one Inbox or one at a time. Real photos from Google Contacts and
   initials as a fallback; company logos if you turn them on. A signed-out account says so in
   Settings, with **Sign in again**.
@@ -61,10 +66,9 @@ Needs macOS 15 or later on an Apple silicon Mac.
 
 Where Mailer is going, roughly in order:
 
-1. **More providers.** iCloud next, over IMAP with an app-specific password, then Microsoft
-   (Outlook and Microsoft 365, through Microsoft Graph). The database already stores mail in a
-   provider-neutral form (mailboxes, read and pinned state, tags, and Mailer's own message IDs
-   beside each provider's), so each provider plugs in behind one interface.
+1. **Providers, finished off.** iCloud and Outlook work behind the same provider interface
+   as Gmail (`MailProvider`). Still to come: sending from iCloud and Outlook aliases, contact
+   photos for both, and downloading only the text of very large IMAP messages.
 2. **A smart inbox.** Mail sorted before you see it: your own rules first, then a model
    reading and filing what the rules don't cover, kept as tags you can see and change.
 3. **An AI layer.** One interface for the writing and sorting models, on your Mac by default,
@@ -180,6 +184,28 @@ sign-in link), but it stays out of the repository in `GoogleClientID.txt`.
    - Click **Create** and copy the **Client ID** (it ends in `.apps.googleusercontent.com`).
 5. Save it in `GoogleClientID.txt` next to `build.sh` (or set `MAILER_GOOGLE_CLIENT_ID`),
    run `./build.sh install`, and click **Continue with Google** once for each account.
+
+### iCloud
+
+Nothing to set up. Create an app-specific password at
+[account.apple.com](https://account.apple.com) → Sign-In and Security → App-Specific
+Passwords, and paste it into **Continue with iCloud**. Changing your Apple Account password
+revokes it; Settings then shows **Sign in again**.
+
+### Microsoft setup (once, for whoever publishes the builds)
+
+Outlook.com accounts sign in through one Microsoft Entra app registration that every copy of
+Mailer shares. Its client ID isn't a secret. Without one, the Outlook buttons stay hidden.
+
+1. At [entra.microsoft.com](https://entra.microsoft.com) (a free Azure account gives you a
+   directory), go to **App registrations → New registration**. Name it `Mailer`, and under
+   **Supported account types** choose **Personal Microsoft accounts only**.
+2. Under **Redirect URI**, choose **Public client/native (mobile & desktop)** and enter
+   `msauth.com.oiharshit.postline://auth`. Click **Register**.
+3. **API permissions → Add a permission → Microsoft Graph → Delegated**: add `Mail.ReadWrite`,
+   `Mail.Send`, `User.Read`, `offline_access`, `openid` and `email`.
+4. Copy the **Application (client) ID** into `MicrosoftClientID.txt` next to `build.sh`, and into
+   the `MAILER_MICROSOFT_CLIENT_ID` repository secret for published builds.
 
 ### Writing model (optional)
 

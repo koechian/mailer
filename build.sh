@@ -137,6 +137,18 @@ else
     say "you add one (README → Google setup). Try it now with: ./build.sh demo"
 fi
 
+# The Microsoft app registration's client ID, for Outlook.com accounts: from
+# MAILER_MICROSOFT_CLIENT_ID, else MicrosoftClientID.txt next to this script.
+# One registration serves every copy of Mailer; without it the Outlook
+# sign-in button stays hidden.
+MS_CLIENT_ID="${MAILER_MICROSOFT_CLIENT_ID:-}"
+if [ -z "$MS_CLIENT_ID" ] && [ -f "$ROOT/MicrosoftClientID.txt" ]; then
+    MS_CLIENT_ID="$(tr -d '[:space:]' < "$ROOT/MicrosoftClientID.txt")"
+fi
+if [[ "$MS_CLIENT_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
+    /usr/libexec/PlistBuddy -c "Add :MailerMicrosoftClientID string $MS_CLIENT_ID" "$APP/Contents/Info.plist"
+fi
+
 # GlitchTip, for errors, crashes and timings (Telemetry.swift): its DSN from
 # MAILER_GLITCHTIP_DSN, else GlitchTipDSN.txt next to this script. Kept out
 # of the repository like the client ID. Without one, Settings has no

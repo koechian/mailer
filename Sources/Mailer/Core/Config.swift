@@ -86,6 +86,30 @@ enum Config {
     static let peopleBase = URL(string: "https://people.googleapis.com/v1/")!
 
     static let keychainService = "com.oiharshit.postline.oauth"
+
+    // MARK: Microsoft
+
+    /// The Microsoft Entra app registration Mailer signs personal Outlook,
+    /// Hotmail and Live accounts in through: one registration for every
+    /// copy, like any mail app's, so nobody has to make their own. Not a
+    /// secret (it is in every sign-in link); a build carries it from
+    /// `MicrosoftClientID.txt` or `MAILER_MICROSOFT_CLIENT_ID`.
+    static var microsoftClientID: String? {
+        (Bundle.main.object(forInfoDictionaryKey: "MailerMicrosoftClientID") as? String)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { UUID(uuidString: $0) != nil ? $0 : nil }
+    }
+
+    /// Registered under "Mobile and desktop applications" in the app
+    /// registration. `ASWebAuthenticationSession` catches the redirect, so
+    /// the scheme needs no entry in Info.plist.
+    static let microsoftRedirectScheme = "msauth.\(bundleID)"
+    static var microsoftRedirectURI: String { "\(microsoftRedirectScheme)://auth" }
+    /// Personal accounts only: work and school tenants now need an
+    /// administrator to approve any app that reads mail.
+    static let microsoftAuthority = URL(string: "https://login.microsoftonline.com/consumers/oauth2/v2.0/")!
+    static let microsoftScopes = ["offline_access", "openid", "email", "User.Read", "Mail.ReadWrite", "Mail.Send"]
+    static let graphBase = URL(string: "https://graph.microsoft.com/v1.0/")!
 }
 
 struct MailerError: LocalizedError, Equatable {

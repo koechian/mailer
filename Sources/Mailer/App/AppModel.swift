@@ -173,6 +173,34 @@ final class AppModel {
         }
     }
 
+    /// Microsoft sign-in (Outlook.com, Hotmail, Live), then the account
+    /// starts empty and goes live. With `existing`, signs that account in
+    /// again: its mail and sync position stay.
+    func connectMicrosoft(existing: Account? = nil) async -> Account? {
+        addingAccount = true
+        defer { addingAccount = false }
+        do {
+            let profile = try await MicrosoftAuth.shared.signIn(hint: existing?.email)
+            if let existing, existing.email != profile.email {
+                throw MailerError("That was \(profile.email). Sign in as \(existing.email) to reconnect it.")
+            }
+            let account = try await MicrosoftProvider.connect(profile)
+            accounts = store.accounts()
+            refreshSignedOut()
+            await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            await SyncEngine.shared.sync(profile.email)
+            lastSync = Date()
+            reload()
+            return account
+        } catch is CancellationError {
+            return nil
+        } catch {
+            Log.error("adding a Microsoft account failed", error)
+            self.error = error.localizedDescription
+            return nil
+        }
+    }
+
     /// Checks an iCloud app-specific password by signing in, then connects
     /// the account: it starts empty and goes live, like a Gmail account.
     /// Signing an existing account in again keeps its mail and sync position.

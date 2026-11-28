@@ -133,7 +133,7 @@ Every push to `main` and every pull request is built and tested on GitHub
 
 ### Updates
 
-The version is `1.2.<commits on main>`, set by `build.sh`, so a local build and the published
+The version is `2.0.<commits on main>`, set by `build.sh`, so a local build and the published
 build of the same commit are the same version. Each merge to `main` is published as a GitHub
 release: `tools/package_release.sh` zips the app, signs the zip with the update key and writes
 `appcast.xml`, the feed Mailer reads through [Sparkle](https://sparkle-project.org). Releases

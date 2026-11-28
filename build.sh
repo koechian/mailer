@@ -45,7 +45,7 @@ cp "$BIN" "$APP/Contents/MacOS/Mailer"
 cp -R "$ROOT/Resources/Icons" "$APP/Contents/Resources/Icons"
 cp "$ROOT/Resources/Info.plist" "$APP/Contents/Info.plist"
 
-# The version: Info.plist's base (1.2) and the number of commits on this
+# The version: Info.plist's base (2.0) and the number of commits on this
 # branch, so the same commit always builds the same version, here or on
 # GitHub, and each merge to main is newer than the last. Updates compare the
 # build number (Core/Updates.swift).

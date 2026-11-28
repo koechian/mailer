@@ -22,6 +22,9 @@
     <key>SUAutomaticallyUpdate</key><true/>
     <key>SUScheduledCheckInterval</key><integer>3600</integer>
     <key>SUVerifyUpdateBeforeExtraction</key><true/>
+    <!-- Photos from Contacts (Avatars.swift): your own beside your accounts,
+         the people you know beside their mail. Read on this Mac only. -->
+    <key>NSContactsUsageDescription</key><string>Mailer shows the photos saved in Contacts beside the people who write to you, and your own photo beside your accounts. Contacts never leave this Mac.</string>
     <key>NSHumanReadableCopyright</key><string>Personal app. Icons: Hugeicons (MIT). Code detection: OpenOTP (MIT).</string>
 </dict>
 </plist>

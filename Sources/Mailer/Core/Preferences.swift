@@ -64,6 +64,12 @@ final class Preferences {
         didSet { UserDefaults.standard.set(companyLogos, forKey: "companyLogos") }
     }
 
+    /// On by default: photos from Contacts on this Mac, read locally. iCloud
+    /// offers no other way to show your own picture or the people you know.
+    var contactPhotos: Bool {
+        didSet { UserDefaults.standard.set(contactPhotos, forKey: "contactPhotos") }
+    }
+
     /// Off by default: errors, crashes, hangs and timings go to the
     /// GlitchTip address built into this copy of Mailer (Telemetry).
     var sendDiagnostics: Bool {
@@ -91,6 +97,7 @@ final class Preferences {
         onboarded = d.bool(forKey: "onboarded")
         loadRemoteImages = d.object(forKey: "loadRemoteImages") as? Bool ?? true
         companyLogos = d.bool(forKey: "companyLogos")
+        contactPhotos = d.object(forKey: "contactPhotos") as? Bool ?? true
         sendDiagnostics = d.bool(forKey: "sendDiagnostics")
         suggestReplies = d.object(forKey: "suggestReplies") as? Bool ?? true
         ghostText = d.object(forKey: "ghostText") as? Bool ?? true

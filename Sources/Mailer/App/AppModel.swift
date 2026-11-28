@@ -119,6 +119,7 @@ final class AppModel {
                     await MainActor.run { AppModel.shared.scheduleReload() }
                 })
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            Avatars.shared.requestContactsAccessIfUseful(accounts: accounts)
             await SyncEngine.shared.syncAll()
             await SyncEngine.shared.reconcileAll()
             lastSync = Date()
@@ -188,6 +189,7 @@ final class AppModel {
             accounts = store.accounts()
             refreshSignedOut()
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            Avatars.shared.requestContactsAccessIfUseful(accounts: accounts)
             await SyncEngine.shared.sync(profile.email)
             lastSync = Date()
             reload()
@@ -217,6 +219,7 @@ final class AppModel {
             refreshSignedOut()
             await SyncEngine.shared.stopLive(email)
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            Avatars.shared.requestContactsAccessIfUseful(accounts: accounts)
             await SyncEngine.shared.sync(email)
             lastSync = Date()
             reload()

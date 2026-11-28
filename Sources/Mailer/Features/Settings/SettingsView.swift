@@ -101,6 +101,10 @@ struct SettingsView: View {
                     Text("Tracking pixels are removed before an email loads, so most senders can't tell when you opened it. Turn this off to block every remote image.")
                         .font(.caption).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Show photos from Contacts", isOn: $prefs.contactPhotos).font(.callout)
+                    Text("Your own photo beside your accounts, and the people you know beside their mail, read from Contacts on this Mac. iCloud and Outlook offer no other source.")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
                     Toggle("Show company logos", isOn: $prefs.companyLogos).font(.callout)
                     Text("Logos are looked up through Google's favicon service, which sees the domain of each company that writes to you.")
                         .font(.caption).foregroundStyle(Theme.muted)
@@ -108,6 +112,9 @@ struct SettingsView: View {
                 }
                 .onChange(of: prefs.companyLogos) { _, on in
                     if on { Avatars.shared.forgetMisses() }
+                }
+                .onChange(of: prefs.contactPhotos) { _, on in
+                    if on { Avatars.shared.requestContactsAccess() } else { Avatars.shared.forgetMisses() }
                 }
 
                 section("Updates") {

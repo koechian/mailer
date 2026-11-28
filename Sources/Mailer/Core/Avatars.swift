@@ -1,11 +1,16 @@
 import AppKit
+import Contacts
 import CryptoKit
 import Observation
 
 /// Real faces and logos for the people and companies that write to you.
 ///
 /// In order of preference:
-/// 1. **Your own accounts** — the Google profile picture.
+/// 1. **Your own accounts** — the Google profile picture; for iCloud and
+///    Outlook, which offer none to other apps, the photo on your card in
+///    Contacts ("Me").
+/// 1b. **Anyone in Contacts on this Mac** — their photo, read locally, once
+///    Mailer is allowed to (Settings → Privacy).
 /// 2. **People you know** — the photo Google Contacts holds for that address,
 ///    from your contacts or the "other contacts" Gmail saves for everyone you
 ///    have emailed. Google's generated letter tiles are skipped.
@@ -25,6 +30,9 @@ final class Avatars {
     static let shared = Avatars()
 
     private(set) var images: [String: NSImage] = [:]
+    /// Changed when a new source becomes available (Contacts allowed), so
+    /// avatars showing initials ask again.
+    private(set) var generation = 0
     @ObservationIgnored private var inFlight: Set<String> = []
     @ObservationIgnored private var misses: [String: Date] = [:]
     @ObservationIgnored private let dir: URL
@@ -48,6 +56,7 @@ final class Avatars {
     /// The image for an address, or nil while it loads or when there is none
     /// (the view then draws initials). Asking starts the lookup.
     func image(for email: String, account: String?, picture: URL? = nil) -> NSImage? {
+        _ = generation
         let key = email.lowercased()
         if let img = images[key] { return img }
         load(key, account: account, picture: picture)
@@ -72,6 +81,9 @@ final class Avatars {
             var data: Data?
             var isLogo = false
             if let picture { data = await Self.download(picture) }
+            if data == nil, Preferences.shared.contactPhotos {
+                data = await Self.contactsPhoto(key, isOwnAccount: key == account?.lowercased())
+            }
             if data == nil, let account, ProcessInfo.processInfo.environment["MAILER_DEMO"] != "1" {
                 data = await contactPhoto(key, account: account)
             }
@@ -91,10 +103,58 @@ final class Avatars {
     }
 
     /// Forgets every "nothing found", so addresses are looked up again (after
-    /// company logos are turned on).
+    /// company logos are turned on, or Contacts allowed).
     func forgetMisses() {
         misses = [:]
         UserDefaults.standard.removeObject(forKey: "avatar.misses")
+        generation += 1
+    }
+
+    // MARK: Contacts on this Mac
+
+    nonisolated static var contactsAllowed: Bool {
+        CNContactStore.authorizationStatus(for: .contacts) == .authorized
+    }
+
+    /// Asks macOS for Contacts access once, the first time it can help: an
+    /// iCloud or Outlook account is on the Mac (they have no other source of
+    /// photos), or the person turned the setting on. Asking again after an
+    /// answer shows nothing, so this is safe to call each launch.
+    func requestContactsAccessIfUseful(accounts: [Account]) {
+        guard Preferences.shared.contactPhotos, ProcessInfo.processInfo.environment["MAILER_DEMO"] != "1",
+              CNContactStore.authorizationStatus(for: .contacts) == .notDetermined,
+              accounts.contains(where: { $0.provider != .gmail }) else { return }
+        requestContactsAccess()
+    }
+
+    func requestContactsAccess() {
+        guard CNContactStore.authorizationStatus(for: .contacts) == .notDetermined else {
+            if Self.contactsAllowed { forgetMisses() }
+            return
+        }
+        Task {
+            let granted = (try? await CNContactStore().requestAccess(for: .contacts)) ?? false
+            if granted { forgetMisses() }
+        }
+    }
+
+    /// The photo saved in Contacts for an address; for one of your own
+    /// accounts, your card's photo even when the card doesn't list that
+    /// address. Read off the main thread: the Contacts store answers
+    /// synchronously.
+    nonisolated static func contactsPhoto(_ email: String, isOwnAccount: Bool) async -> Data? {
+        guard contactsAllowed else { return nil }
+        return await Task.detached(priority: .utility) { () -> Data? in
+            let store = CNContactStore()
+            let keys = [CNContactImageDataAvailableKey, CNContactImageDataKey, CNContactThumbnailImageDataKey] as [CNKeyDescriptor]
+            let matches = (try? store.unifiedContacts(matching: CNContact.predicateForContacts(matchingEmailAddress: email),
+                                                      keysToFetch: keys)) ?? []
+            if let found = matches.first(where: \.imageDataAvailable) {
+                return found.imageData ?? found.thumbnailImageData
+            }
+            guard isOwnAccount, let me = try? store.unifiedMeContactWithKeys(toFetch: keys), me.imageDataAvailable else { return nil }
+            return me.imageData ?? me.thumbnailImageData
+        }.value
     }
 
     // MARK: Google Contacts

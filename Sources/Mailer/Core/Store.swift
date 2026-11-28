@@ -347,6 +347,17 @@ final class Store: @unchecked Sendable {
 
     /// Records Gmail's Primary tab for an account: the listed messages
     /// (Gmail IDs) are Primary, every other Inbox message since `since` is not.
+    /// Sets the Inbox-or-Other answer for messages by local ID: true for
+    /// Inbox, false for Other (Outlook's Focused Inbox answers per message).
+    func setPrimaryTab(_ answers: [String: Bool]) {
+        guard !answers.isEmpty else { return }
+        sync {
+            exec("BEGIN")
+            for (id, primary) in answers { run("UPDATE messages SET primary_tab=? WHERE id=?", [primary ? 1 : 0, id]) }
+            exec("COMMIT")
+        }
+    }
+
     func markPrimary(account: String, primary remoteIDs: Set<String>, since: Date) {
         // An empty answer is no answer. Gmail's `category:primary` search
         // found nothing on either of the owner's accounts, although 150 of

@@ -38,6 +38,15 @@ struct MIMEPart: Sendable {
 
     /// A text part's content as a string, in the part's charset.
     var text: String { MIMEParser.decode(body, charset: parameters["charset"]) }
+
+    /// The leaf part with this IMAP section number, if there is one.
+    func part(section: String) -> MIMEPart? {
+        if !isMultipart, self.section == section { return self }
+        for child in parts {
+            if let found = child.part(section: section) { return found }
+        }
+        return nil
+    }
 }
 
 /// Reads raw messages as IMAP and Microsoft Graph's `$value` deliver them.

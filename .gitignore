@@ -47,6 +47,8 @@ GoogleService-Info.plist
 GoogleClientID.txt
 # Your own GlitchTip DSN (build.sh), for diagnostics
 GlitchTipDSN.txt
+# The Microsoft app registration's client ID (build.sh)
+MicrosoftClientID.txt
 
 # Screenshots and recordings stay out of git; README images are hosted on the
 # GitHub release instead.

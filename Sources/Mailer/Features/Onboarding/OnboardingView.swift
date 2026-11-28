@@ -48,7 +48,7 @@ struct OnboardingView: View {
     private var welcome: some View {
         VStack(spacing: 22) {
             mark
-            heading("Welcome to Mailer", "Fast mail for your Gmail and iCloud accounts. Your mail is kept on this Mac, and nothing passes through anyone's server.")
+            heading("Welcome to Mailer", "Fast mail for your Gmail, iCloud and Outlook accounts. Your mail is kept on this Mac, and nothing passes through anyone's server.")
             if Config.isConfigured || clientIDSaved {
                 Button {
                     Task {
@@ -75,6 +75,23 @@ struct OnboardingView: View {
             }
             .buttonStyle(QuietButtonStyle(height: 40))
             .disabled(model.addingAccount)
+            if MicrosoftAuth.isConfigured {
+                Button(action: addMicrosoft) {
+                    HStack(spacing: 8) { IconView(.mail, size: 16); Text("Continue with Outlook") }
+                }
+                .buttonStyle(QuietButtonStyle(height: 40))
+                .disabled(model.addingAccount)
+            }
+        }
+    }
+
+    private func addMicrosoft() {
+        Task {
+            if let account = await model.connectMicrosoft() {
+                connected = account
+                range = .week
+                step = .importMail
+            }
         }
     }
 
@@ -188,6 +205,13 @@ struct OnboardingView: View {
                 HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add an iCloud account") }
             }
             .buttonStyle(QuietButtonStyle(height: 38))
+            if MicrosoftAuth.isConfigured {
+                Button(action: addMicrosoft) {
+                    HStack(spacing: 8) { IconView(.plus, size: 15); Text("Add an Outlook account") }
+                }
+                .buttonStyle(QuietButtonStyle(height: 38))
+                .disabled(model.addingAccount)
+            }
             Button("Open inbox") { Preferences.shared.onboarded = true }
                 .buttonStyle(AccentButtonStyle())
                 .keyboardShortcut(.return, modifiers: [])

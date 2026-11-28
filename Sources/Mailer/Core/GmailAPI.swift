@@ -158,7 +158,7 @@ struct GmailAPI: Sendable {
         case 403 where String(data: data, encoding: .utf8).map { $0.contains("Quota exceeded") || $0.contains("ateLimitExceeded") } == true:
             // Gmail's per-user budget for this project. Retrying straight
             // away only spends more of it; the sync engine pauses instead.
-            throw GmailError.rateLimited
+            throw ProviderError.rateLimited(.gmail)
         case 429 where attempt < 4, 500..<600 where attempt < 4:
             try await Task.sleep(nanoseconds: UInt64(pow(2, Double(attempt)) * 0.5 * 1_000_000_000))
             return try await perform(base, attempt: attempt + 1)
@@ -170,12 +170,11 @@ struct GmailAPI: Sendable {
 }
 
 enum GmailError: Error, LocalizedError {
-    case historyGone, notFound, rateLimited
+    case historyGone, notFound
     var errorDescription: String? {
         switch self {
         case .historyGone: "Gmail no longer has that change history."
         case .notFound: "That message is gone from Gmail."
-        case .rateLimited: "Gmail asked Mailer to slow down for a minute."
         }
     }
 }

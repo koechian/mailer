@@ -51,7 +51,7 @@ final class Updates: NSObject, SPUUpdaterDelegate {
         set { controller?.updater.automaticallyDownloadsUpdates = newValue }
     }
 
-    /// "1.2.140 (140)", for Settings.
+    /// "2.0.140 (140)", for Settings.
     static var currentVersion: String {
         let info = Bundle.main.infoDictionary ?? [:]
         let short = info["CFBundleShortVersionString"] as? String ?? "?"

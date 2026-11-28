@@ -1,17 +1,39 @@
 import Foundation
 
-/// A connected Gmail account.
+/// The service an account's mail lives on. Each one is reached its own way:
+/// Gmail through its REST API, iCloud over IMAP and SMTP, Microsoft through
+/// Microsoft Graph.
+enum ProviderKind: String, Codable, CaseIterable, Sendable {
+    case gmail, icloud, microsoft
+
+    var title: String {
+        switch self {
+        case .gmail: "Gmail"
+        case .icloud: "iCloud"
+        case .microsoft: "Outlook"
+        }
+    }
+}
+
+/// A connected mail account.
 struct Account: Identifiable, Equatable, Hashable, Sendable {
     var email: String
     var name: String?
     var pictureURL: URL?
     /// Gmail's history cursor: everything after it is news. Nil until the
-    /// account's first sync has pinned a starting point.
+    /// account's first sync has pinned a starting point. Gmail only; other
+    /// providers keep their position in `syncState`.
     var historyID: String?
     /// Where the optional import of older mail has reached, if one ran.
     var importedSince: Date?
     /// Addresses this account can send as (Gmail "Send mail as"), primary first.
     var sendAs: [SendAs] = []
+    var provider: ProviderKind = .gmail
+    /// Where the provider's sync has reached, in a form only that provider
+    /// reads (JSON): an IMAP account's UIDVALIDITY, UIDNEXT and HIGHESTMODSEQ
+    /// per folder, a Microsoft account's delta link per folder. Nil until the
+    /// first sync.
+    var syncState: String?
     var id: String { email }
 
     var displayName: String {

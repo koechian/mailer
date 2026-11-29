@@ -3,12 +3,13 @@ import AppKit
 
 /// Hugeicons (free set, MIT), exported to SVG by tools/export-icons.mjs and
 /// drawn as template images so they take the surrounding foreground colour.
-/// `gmail` is Simple Icons' Gmail mark (CC0), added by hand.
+/// Added by hand: `gmail` is Simple Icons' Gmail mark (CC0); `apple` and
+/// `outlook` are Phosphor's fill-weight logos (MIT).
 enum Icon: String, CaseIterable {
     case inbox, mail, mailOpen, compose, sent, reply, forward, drafts, star, pin, archive, trash, spam,
          search, settings, attachment, filter, copy, notification, newsletter, calendar, folder, user,
          verified, tick, close, logout, refresh, more, back, chevronDown, clock, key, lock, shield,
-         file, image, plus, markUnread, people, gmail
+         file, image, plus, markUnread, people, gmail, apple, outlook
 
     private static var cache: [Icon: NSImage] = [:]
 

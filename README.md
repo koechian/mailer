@@ -335,6 +335,9 @@ feature, and Export for AI only ever writes a file or the clipboard; you choose 
 - Forked from [Postline](https://github.com/oiharshit/postline), made by
   [Harshit Maurya](https://oiharshit.com).
 - Icons: [Hugeicons](https://hugeicons.com) free set, MIT (`Resources/Icons/LICENSE-Hugeicons.md`).
+- Account service marks: Apple and Outlook logos from [Phosphor](https://phosphoricons.com), MIT
+  (`Resources/Icons/LICENSE-Phosphor.md`); the Gmail mark from [Simple Icons](https://simpleicons.org), CC0.
+  The logos are their owners' trademarks, used only to show which service an account is with.
 - Code detector and the IMAP client it builds on: [OpenOTP](https://github.com/jeninh/openotp), MIT
   (`Sources/OTPCore/LICENSE-OpenOTP.txt`).
 - Writing model: [Qwen](https://huggingface.co/mlx-community/Qwen3.5-4B-MLX-4bit) via

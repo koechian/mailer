@@ -12,6 +12,22 @@ final class OTPTests: XCTestCase {
         XCTAssertEqual(OTPv2.detect(subject: "Your Google verification code", body: html, isHTML: true)?.value, "482913")
     }
 
+    func testIgnoresProminentWordsWithoutCodeWord() {
+        let html = "<h1 style='font-size:38px;font-weight:700;text-align:center'>GALITOS</h1><p>Get 3 pieces of chicken and chips @ Kes 599.</p>"
+        XCTAssertNil(CodeFinder.find(subject: "App-Exclusive Deals", text: "", html: html))
+        XCTAssertNil(CodeFinder.find(subject: "Your memories from this day", text: "November 29\n\n Over the years\n\n Check it out\n\n OneDrive \n\n Privacy Policy", html: nil))
+    }
+
+    func testFindsLetterCodeWithLooselyWordedCodeLine() {
+        let html = "<p>Enter this code in the app:</p><p style='font-size:28px;font-weight:600;text-align:center'>KXQPZT</p>"
+        XCTAssertEqual(CodeFinder.find(subject: "Sign in", text: "", html: html)?.code, "KXQPZT")
+    }
+
+    func testFindsLetterCodeIntroducedByCodeWord() {
+        let html = "<p>Your verification code is</p><p style='font-size:28px;font-weight:600'>aBxKpZ</p>"
+        XCTAssertEqual(CodeFinder.find(subject: "Sign in", text: "", html: html)?.code, "aBxKpZ")
+    }
+
     func testFindsPlainTextCodes() {
         let cases: [(String, String, String)] = [
             ("Sign in to Notion", "Your login code is 731904. It expires in 5 minutes.", "731904"),
@@ -30,7 +46,8 @@ final class OTPTests: XCTestCase {
             ("Your order #482913 has shipped", "Order 482913 total ₹1,299. Tracking 99887766."),
             ("Dinner on Friday?", "I booked a table for 8 at 2045 Main St."),
             ("Invoice", "Amount due $1299 for account 55102231. Pay by 2026."),
-            ("Call me", "My phone is 98765 43210, code review at 4pm tomorrow")
+            ("Call me", "My phone is 98765 43210, code review at 4pm tomorrow"),
+            ("Ride with Bolt for less", "Bolt Operations OÜ\n\nVana-Lõuna tn 15, 10134 Tallinn, Estonia\n\nReg. code 14532901\n\n© 2026 Bolt Technology OÜ")
         ] {
             XCTAssertNil(CodeFinder.find(subject: subject, text: body, html: nil), body)
         }

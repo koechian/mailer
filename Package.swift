@@ -24,8 +24,8 @@ let package = Package(
         .package(url: "https://github.com/getsentry/sentry-cocoa.git", exact: "9.36.0")
     ],
     targets: [
-        // OpenOTP's code detector (MIT, © 2026 jeninh), vendored unchanged so
-        // its precision-first rules stay exactly as tested upstream. The
+        // OpenOTP's code detector (MIT, © 2026 jeninh), vendored with one local
+        // change: letters-only codes need a code word nearby (see detect). The
         // licence travels with it in LICENSE-OpenOTP.txt.
         .target(
             name: "OTPCore",

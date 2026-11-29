@@ -24,7 +24,7 @@ enum CodeFinder {
     }
 
     private static let keywords = #"(?:code|otp|one[- ]time|passcode|password|pin|verification|verify|security|login|sign[- ]?in|2fa|token)"#
-    private static let negatives = #"(?:order|invoice|total|amount|tracking|receipt|ticket|booking|reference|ref\.?|account|a/c|phone|mobile|call|flight|pnr|room|item|qty|₹|\$|rs\.?|inr|usd)"#
+    private static let negatives = #"(?:order|invoice|total|amount|tracking|receipt|ticket|booking|reference|ref\.?|\breg\b|registry|\bvat\b|account|a/c|phone|mobile|call|flight|pnr|room|item|qty|₹|\$|rs\.?|inr|usd)"#
 
     static func plainText(subject: String, text: String) -> Found? {
         let haystack = (subject + "\n" + String(text.prefix(4000)))
@@ -45,7 +45,10 @@ enum CodeFinder {
             // A year on its own is not a code.
             if digits.count == 4, let year = Int(digits), (1950...2100).contains(year) { continue }
             let before = lower.substring(around: match.range, in: ns, before: 40)
+            // Only a keyword on the code's own line counts after it, so a
+            // postcode above "Reg. code …" does not borrow that "code".
             let after = lower.substring(around: match.range, in: ns, after: 30)
+                .prefix { $0 != "\n" }
             if before.range(of: negatives, options: .regularExpression) != nil { continue }
             let near = before + " " + after
             guard near.range(of: keywords, options: .regularExpression) != nil else { continue }

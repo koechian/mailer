@@ -22,7 +22,7 @@ struct Rail: View {
 
             ForEach(model.accounts) { account in
                 railItem(selected: model.accountFilter == account.email,
-                         help: "\(account.email) (\(account.provider.title))") {
+                         help: "\(Preferences.shared.accountLabel(for: account.email)) (\(account.provider.title))") {
                     AvatarView(email: account.email, name: account.displayName, account: account.email,
                                picture: account.pictureURL, size: 26)
                         .overlay(alignment: .bottomTrailing) {

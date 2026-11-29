@@ -85,6 +85,22 @@ final class Preferences {
         badgeColours[account.lowercased()] = hue?.rawValue
     }
 
+    /// The owner's own name for each account, by address ("Work", "School").
+    private(set) var accountNames: [String: String] {
+        didSet { UserDefaults.standard.set(accountNames, forKey: "accountNames") }
+    }
+
+    /// The account's name if the owner gave it one, otherwise its address.
+    func accountLabel(for account: String) -> String {
+        accountNames[account.lowercased()]?.trimmingCharacters(in: .whitespaces) ?? account
+    }
+
+    /// A blank name goes back to the address. Stored untrimmed so a space
+    /// typed between words in Settings survives the keystroke.
+    func setAccountName(_ name: String, for account: String) {
+        accountNames[account.lowercased()] = name.trimmingCharacters(in: .whitespaces).isEmpty ? nil : name
+    }
+
     /// Off by default: errors, crashes, hangs and timings go to the
     /// GlitchTip address built into this copy of Mailer (Telemetry).
     var sendDiagnostics: Bool {
@@ -114,6 +130,7 @@ final class Preferences {
         companyLogos = d.bool(forKey: "companyLogos")
         contactPhotos = d.object(forKey: "contactPhotos") as? Bool ?? true
         badgeColours = d.dictionary(forKey: "badgeColours") as? [String: String] ?? [:]
+        accountNames = d.dictionary(forKey: "accountNames") as? [String: String] ?? [:]
         sendDiagnostics = d.bool(forKey: "sendDiagnostics")
         suggestReplies = d.object(forKey: "suggestReplies") as? Bool ?? true
         ghostText = d.object(forKey: "ghostText") as? Bool ?? true

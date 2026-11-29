@@ -24,6 +24,9 @@ extension OTPv2 {
             c.C = min(1.0, max(0.5 * c.S + 0.4 * c.L, 0.8 * c.S) + c.P)
             if c.S < sFloor { continue }
             if !(c.L >= lBoundGate || c.S >= sStructuralGate) { continue }
+            // Local change: a letters-only code needs a code word within range.
+            // On structure alone a lone brand name or heading ("OneDrive") looks the same.
+            if c.L == 0 && c.value.allSatisfy(\.isLetter) { continue }
             eligible.append(c)
         }
         if eligible.isEmpty { return nil }

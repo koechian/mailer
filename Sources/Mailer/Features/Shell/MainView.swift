@@ -98,7 +98,7 @@ struct HeaderBar: View {
 
     private var title: String {
         let base = model.mailbox.title
-        if let account = model.accountFilter { return "\(base) · \(account)" }
+        if let account = model.accountFilter { return "\(base) · \(Preferences.shared.accountLabel(for: account))" }
         return base
     }
 

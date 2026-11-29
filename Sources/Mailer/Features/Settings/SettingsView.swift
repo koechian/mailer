@@ -163,7 +163,13 @@ struct SettingsView: View {
             AvatarView(email: a.email, name: a.displayName, account: a.email, picture: a.pictureURL, size: 32)
                 .overlay(alignment: .bottomTrailing) { BadgeColourButton(account: a).offset(x: 5, y: 5) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(a.displayName).font(.calloutStrong).foregroundStyle(Theme.ink)
+                TextField("Name", text: Binding(
+                    get: { Preferences.shared.accountNames[a.email.lowercased()] ?? "" },
+                    set: { Preferences.shared.setAccountName($0, for: a.email) }
+                ), prompt: Text(a.displayName))
+                .textFieldStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.ink)
+                .help("Rename this account in Mailer, e.g. Work or School. People you write to still see your name.")
+                .accessibilityLabel("Name for \(a.email)")
                 Text(sendAsLine(a)).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
                 if let p = model.importProgress[a.email] {
                     Text(p.total == 0 ? "Finding older mail…" : "Importing \(p.done) of \(p.total)").font(.caption).foregroundStyle(Theme.accent)

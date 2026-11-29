@@ -64,16 +64,19 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
                 Store.shared.saveCode(found)
                 foundCode?(found)
                 if prefs.autoCopyCodes { copy(code.code, byYou: false) }
-                postCode(found, confident: code.confident, message: m)
+                // A code from Junk is always shown as a possible one.
+                postCode(found, confident: code.confident && !m.isInSpam, message: m)
                 continue
             }
+            // Junk is only read for codes.
+            guard m.isInInbox else { continue }
             // Promotions and Social stay quiet, as they do in Gmail's Primary.
             if !m.state.tags.isDisjoint(with: Mailbox.otherTags) {
                 continue
             }
             // Shown in the menu bar icon whatever the notification setting:
             // that's how new mail is seen with no Dock icon (owner, 2026-11-14).
-            if m.isInInbox { primary.append(m) }
+            primary.append(m)
             switch prefs.notify {
             case .none: continue
             case .people where m.category != .people: continue

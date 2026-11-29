@@ -126,6 +126,7 @@ struct Message: Identifiable, Equatable, Hashable, Sendable {
     var isUnread: Bool { state.isUnread }
     var isFlagged: Bool { state.isFlagged }
     var isInInbox: Bool { state.roles.contains(.inbox) }
+    var isInSpam: Bool { state.roles.contains(.spam) }
     var isSent: Bool { state.roles.contains(.sent) }
     var senderLabel: String { fromName.isEmpty ? fromEmail : fromName }
 }

@@ -523,7 +523,7 @@ final class AppModel {
         showMainWindow()
         searchText = ""
         if let m = store.message(messageID) {
-            mailbox = m.isInInbox ? .inbox : .archive
+            mailbox = m.isInInbox ? .inbox : m.isInSpam ? .spam : .archive
             selection = messageID
         }
     }

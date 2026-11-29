@@ -113,7 +113,7 @@ struct ICloudProvider: MailProvider {
         for role in due { await session.noteChecked(role, at: now) }
         if outcome.0 != before { saveSyncState(outcome.0) }
         if outcome.2 { await events.storeChanged() }
-        let fresh = outcome.1.filter { $0.isInInbox && $0.date.timeIntervalSinceNow > -15 * 60 }
+        let fresh = outcome.1.filter { ($0.isInInbox || $0.isInSpam) && $0.date.timeIntervalSinceNow > -15 * 60 }
         if !fresh.isEmpty { await events.mailArrived(fresh) }
     }
 

@@ -116,7 +116,10 @@ final class AppModel {
                     }
                 },
                 onStoreChanged: {
-                    await MainActor.run { AppModel.shared.scheduleReload() }
+                    await MainActor.run {
+                        AppModel.shared.rescueNotSpam()
+                        AppModel.shared.scheduleReload()
+                    }
                 })
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
             Avatars.shared.requestContactsAccessIfUseful(accounts: accounts)
@@ -354,7 +357,7 @@ final class AppModel {
         for box in Mailbox.allCases {
             counts[box] = box == .inbox || box == .other
                 ? store.count(in: box, account: account, unreadOnly: true)
-                : box == .drafts ? store.count(in: .drafts, account: account) : 0
+                : box == .drafts || box == .spam ? store.count(in: box, account: account) : 0
         }
         totalInMailbox = store.count(in: mailbox, account: account)
 
@@ -551,9 +554,37 @@ final class AppModel {
     func moveToInbox() {
         act(on: thread, title: "Moved to Inbox") { $0.roles.subtract([.trash, .spam, .archive]); $0.roles.insert(.inbox) }
     }
+    /// Back to the Inbox, and the senders with it: their later mail that the
+    /// provider files in Spam is moved to the Inbox too (`rescueNotSpam`).
+    func markNotSpam() {
+        let senders = Self.senders(of: thread)
+        store.setNotSpam(senders, true)
+        act(on: thread, title: "Not spam", undo: { [weak self] in self?.store.setNotSpam(senders, false) }) {
+            $0.roles.subtract([.trash, .spam, .archive]); $0.roles.insert(.inbox)
+        }
+    }
     func markSpam() {
+        // Forgotten first, or the next sync would move the mail straight back.
+        store.setNotSpam(Self.senders(of: thread), false)
         act(on: thread, title: "Marked as spam") { $0.roles.subtract([.inbox, .archive]); $0.roles.insert(.spam) }
     }
+
+    /// Who wrote a conversation's messages, apart from the account itself.
+    private static func senders(of messages: [Message]) -> [(account: String, sender: String)] {
+        messages.filter { !$0.isSent && !$0.fromEmail.isEmpty }.map { ($0.account, $0.fromEmail) }
+    }
+
+    /// Moves spam from senders marked Not spam to the Inbox. Runs after every
+    /// sync. Each message is tried once per run of the app: if the provider
+    /// refuses the move, the next sync files it back in Spam, and trying again
+    /// would fail, and report the failure, after every sync.
+    func rescueNotSpam() {
+        let found = store.spamFromNotSpamSenders().filter { !rescued.contains($0.id) }
+        guard !found.isEmpty else { return }
+        rescued.formUnion(found.map(\.id))
+        commit(changes(found) { $0.roles.remove(.spam); $0.roles.insert(.inbox) })
+    }
+    @ObservationIgnored private var rescued: Set<String> = []
 
     func trash() { trash(thread) }
     func trash(_ messages: [Message], title: String = "Moved to Trash") {
@@ -576,7 +607,7 @@ final class AppModel {
 
     /// Moves messages somewhere (archive, Trash, back to the Inbox) with a
     /// toast whose Undo puts back exactly what each message had.
-    private func act(on messages: [Message], title: String, _ edit: (inout MailState) -> Void) {
+    private func act(on messages: [Message], title: String, undo: @escaping () -> Void = {}, _ edit: (inout MailState) -> Void) {
         guard !messages.isEmpty else { return }
         // Only the open conversation moves the reader on; a swiped or batch
         // row elsewhere in the list leaves what you're reading alone.
@@ -589,6 +620,7 @@ final class AppModel {
             // Wait for the original change to reach the provider first; sent
             // in parallel, the undo could land before it and be overwritten.
             self.commit(made.map(\.reversed), after: request)
+            undo()
             if wasOpen { self.selection = messages.last?.id }
             self.reload()
         }

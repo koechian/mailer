@@ -58,7 +58,9 @@ struct ActionBar: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            if message.isInInbox {
+            if model.thread.contains(where: { $0.state.roles.contains(.spam) }) {
+                IconButton(icon: .inbox, help: "Not spam", bordered: true) { model.markNotSpam() }
+            } else if message.isInInbox {
                 IconButton(icon: .archive, help: "Archive (E)", bordered: true) { model.archive() }
             } else {
                 IconButton(icon: .inbox, help: "Move to Inbox", bordered: true) { model.moveToInbox() }
@@ -68,7 +70,9 @@ struct ActionBar: View {
             IconButton(icon: .pin, help: model.thread.contains(where: \.isFlagged) ? "Unpin (S)" : "Pin (S)",
                        tint: model.thread.contains(where: \.isFlagged) ? Theme.Hue.amber.fill : Theme.muted, bordered: true) { model.togglePin() }
             Menu {
-                Button("Mark as spam") { model.markSpam() }
+                if !model.thread.contains(where: { $0.state.roles.contains(.spam) }) {
+                    Button("Mark as spam") { model.markSpam() }
+                }
                 if let unsubscribe = unsubscribeURL {
                     Button("Unsubscribe") { NSWorkspace.shared.open(unsubscribe) }
                 }

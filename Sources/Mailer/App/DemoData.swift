@@ -76,7 +76,11 @@ enum DemoData {
               at: ago(4400), labels: ["INBOX"], category: .newsletters),
             m("studio@mailer.test", from: "Maya Chen", "maya@ycombinator.com", "Intro: Maya ↔ Alex",
               "Hi Alex, introducing you to Maya who is building a fintech app and needs a design partner.",
-              at: ago(5000), labels: ["INBOX", "UNREAD"])
+              at: ago(5000), labels: ["INBOX", "UNREAD"]),
+            m(from: "Priya Nair", "priya@example.org", "Photos from the offsite",
+              "Here are the photos from last week. The shared album link is below.", at: ago(700), labels: ["SPAM", "UNREAD"], verified: false),
+            m("studio@mailer.test", from: "Prize Desk", "winner@prize-desk.example", "You have won!",
+              "Claim your prize today.", at: ago(900), labels: ["SPAM"], verified: false)
         ]
         store.ingest(messages)
         if let code = store.localID(account: "hello@mailer.test", remoteID: "demo3") {

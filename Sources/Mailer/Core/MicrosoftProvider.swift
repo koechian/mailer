@@ -123,7 +123,8 @@ struct MicrosoftProvider: MailProvider {
         }
         saveSyncState(state)
         if changed { await events.storeChanged() }
-        let fresh = arrived.filter { $0.isInInbox && $0.date.timeIntervalSinceNow > -15 * 60 }
+        // Junk too, so a sign-in code filed there is still found.
+        let fresh = arrived.filter { ($0.isInInbox || $0.isInSpam) && $0.date.timeIntervalSinceNow > -15 * 60 }
         if !fresh.isEmpty { await events.mailArrived(fresh) }
     }
 
@@ -171,13 +172,13 @@ struct MicrosoftProvider: MailProvider {
         }
 
         // Unknown messages: download what belongs on screen. New mail in the
-        // Inbox (or moved back to it), and recent Sent and Drafts; older mail
-        // filed elsewhere stays on Outlook unless imported.
+        // Inbox or Junk (or moved back to them), and recent Sent and Drafts;
+        // older mail filed elsewhere stays on Outlook unless imported.
         let recent = Date().addingTimeInterval(-2 * 86400)
         let wanted = present.values.filter { summary in
             guard local[summary.id] == nil else { return false }
             switch role {
-            case .inbox: return true
+            case .inbox, .spam: return true
             case .sent, .drafts: return (summary.receivedDateTime ?? .distantPast) > recent
             default: return false
             }

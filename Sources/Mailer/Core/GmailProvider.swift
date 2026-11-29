@@ -164,7 +164,7 @@ struct GmailProvider: MailProvider {
         }
         let addedIDs = Set(added)
         let arrived = zip(fresh, saved)
-            .filter { addedIDs.contains($0.0.remoteID) && $0.1.isInInbox && $0.1.date.timeIntervalSinceNow > -15 * 60 }
+            .filter { addedIDs.contains($0.0.remoteID) && ($0.1.isInInbox || $0.1.isInSpam) && $0.1.date.timeIntervalSinceNow > -15 * 60 }
             .map(\.1)
         if !arrived.isEmpty { await events.mailArrived(arrived) }
     }

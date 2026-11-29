@@ -26,7 +26,8 @@ struct Rail: View {
                     AvatarView(email: account.email, name: account.displayName, account: account.email,
                                picture: account.pictureURL, size: 26)
                         .overlay(alignment: .bottomTrailing) {
-                            ProviderBadge(provider: account.provider).offset(x: 4, y: 4)
+                            ProviderBadge(provider: account.provider, hue: Preferences.shared.badgeHue(for: account.email))
+                                .offset(x: 4, y: 4)
                         }
                 } action: { model.showInbox(account: account.email) }
             }

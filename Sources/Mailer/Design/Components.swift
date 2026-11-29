@@ -48,14 +48,17 @@ struct AvatarView: View {
 
 /// Which service an account is with, as a small mark on its photo, so two
 /// accounts that share a photo (an iCloud and an Outlook address with the
-/// same Me card) can still be told apart.
+/// same Me card) can still be told apart. Accounts with the same service
+/// can be given different colours in Settings.
 struct ProviderBadge: View {
     let provider: ProviderKind
+    /// The owner's choice; the service's own colour when nil.
+    var hue: Theme.Hue?
     var size: CGFloat = 16
 
     var body: some View {
         ZStack {
-            Circle().fill(color)
+            Circle().fill(hue?.fill ?? serviceColour)
             glyph.foregroundStyle(.white)
         }
         .frame(width: size, height: size)
@@ -74,7 +77,7 @@ struct ProviderBadge: View {
 
     /// Each service's own colour; black for Apple, which keeps iCloud well
     /// apart from Outlook's blue.
-    private var color: Color {
+    private var serviceColour: Color {
         switch provider {
         case .gmail: Color(red: 0xEA / 255, green: 0x43 / 255, blue: 0x35 / 255)
         case .icloud: Color.black

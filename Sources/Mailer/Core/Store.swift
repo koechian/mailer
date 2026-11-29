@@ -48,6 +48,11 @@ final class Store: @unchecked Sendable {
         migrate()
         // Added after version 3 shipped; creating it is a no-op once it exists.
         exec("CREATE INDEX IF NOT EXISTS messages_message_id ON messages(account, message_id_header)")
+        // Senders marked Not spam, per account. Also added after version 3.
+        exec("""
+        CREATE TABLE IF NOT EXISTS not_spam_senders(
+            account TEXT NOT NULL, sender TEXT NOT NULL, PRIMARY KEY(account, sender)) WITHOUT ROWID
+        """)
     }
 
     deinit { sqlite3_close(db) }
@@ -245,6 +250,7 @@ final class Store: @unchecked Sendable {
             run("DELETE FROM messages WHERE account=?", [email])
             run("DELETE FROM message_remote WHERE account=?", [email])
             run("DELETE FROM codes WHERE account=?", [email])
+            run("DELETE FROM not_spam_senders WHERE account=?", [email])
             run("DELETE FROM accounts WHERE email=?", [email])
             exec("COMMIT")
         }
@@ -504,6 +510,32 @@ final class Store: @unchecked Sendable {
             if unreadOnly { sql += " AND is_unread = 1" }
             if let account { sql += " AND account=?"; args.append(account) }
             return query(sql, args) { $0.int(0) }.first ?? 0
+        }
+    }
+
+    // MARK: Senders marked Not spam
+
+    /// Remembers, or forgets, senders whose mail on an account belongs in the
+    /// Inbox even when the provider files it in Spam.
+    func setNotSpam(_ senders: [(account: String, sender: String)], _ notSpam: Bool) {
+        guard !senders.isEmpty else { return }
+        let sql = notSpam
+            ? "INSERT OR IGNORE INTO not_spam_senders(account, sender) VALUES(?,?)"
+            : "DELETE FROM not_spam_senders WHERE account=? AND sender=?"
+        sync {
+            exec("BEGIN")
+            for s in senders { run(sql, [s.account, s.sender.lowercased()]) }
+            exec("COMMIT")
+        }
+    }
+
+    /// Spam from senders marked Not spam on the same account.
+    func spamFromNotSpamSenders() -> [Message] {
+        sync {
+            query("""
+            SELECT \(Self.summaryColumns) FROM messages WHERE in_spam = 1 AND EXISTS (SELECT 1 FROM not_spam_senders n \
+            WHERE n.account = messages.account AND n.sender = lower(messages.from_email))
+            """, [], Self.row)
         }
     }
 

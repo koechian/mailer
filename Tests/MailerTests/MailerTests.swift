@@ -345,6 +345,21 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(store.messages(in: .other, account: nil).map(\.id), [saved[1].id])
     }
 
+    func testSpamFromSendersMarkedNotSpam() {
+        let store = Store(path: temporaryPath())
+        let saved = store.ingest([
+            fetched("s", labels: ["SPAM"], subject: "Real mail", body: ""),
+            fetched("i", labels: ["INBOX"], subject: "Already in Inbox", body: "")
+        ])
+        XCTAssertTrue(store.spamFromNotSpamSenders().isEmpty)
+        store.setNotSpam([("other@x.com", "rico@figma.com")], true)
+        XCTAssertTrue(store.spamFromNotSpamSenders().isEmpty, "a sender is trusted on one account only")
+        store.setNotSpam([("me@x.com", "Rico@Figma.com")], true)
+        XCTAssertEqual(store.spamFromNotSpamSenders().map(\.id), [saved[0].id], "the address matches whatever its case")
+        store.setNotSpam([("me@x.com", "rico@figma.com")], false)
+        XCTAssertTrue(store.spamFromNotSpamSenders().isEmpty)
+    }
+
     func testMigratesVersion1Database() throws {
         let path = temporaryPath()
         var db: OpaquePointer?

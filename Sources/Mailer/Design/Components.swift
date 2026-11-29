@@ -51,7 +51,7 @@ struct AvatarView: View {
 /// same Me card) can still be told apart.
 struct ProviderBadge: View {
     let provider: ProviderKind
-    var size: CGFloat = 14
+    var size: CGFloat = 16
 
     var body: some View {
         ZStack {
@@ -66,17 +66,18 @@ struct ProviderBadge: View {
 
     @ViewBuilder private var glyph: some View {
         switch provider {
-        case .gmail: IconView(.gmail, size: size * 0.5)
-        case .icloud: Image(systemName: "icloud.fill").font(.system(size: size * 0.46, weight: .semibold))
-        case .microsoft: Image(systemName: "envelope.fill").font(.system(size: size * 0.44, weight: .semibold))
+        case .gmail: IconView(.gmail, size: size * 0.53)
+        case .icloud: IconView(.apple, size: size * 0.62)
+        case .microsoft: IconView(.outlook, size: size * 0.62)
         }
     }
 
-    /// Each service's own colour.
+    /// Each service's own colour; black for Apple, which keeps iCloud well
+    /// apart from Outlook's blue.
     private var color: Color {
         switch provider {
         case .gmail: Color(red: 0xEA / 255, green: 0x43 / 255, blue: 0x35 / 255)
-        case .icloud: Color(red: 0x3E / 255, green: 0x9B / 255, blue: 0xF8 / 255)
+        case .icloud: Color.black
         case .microsoft: Color(red: 0x00 / 255, green: 0x5A / 255, blue: 0x9E / 255)
         }
     }

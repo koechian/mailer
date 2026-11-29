@@ -70,6 +70,21 @@ final class Preferences {
         didSet { UserDefaults.standard.set(contactPhotos, forKey: "contactPhotos") }
     }
 
+    /// The colour each account's badge is drawn in, by address, when the
+    /// owner has chosen one instead of the service's own colour.
+    private(set) var badgeColours: [String: String] {
+        didSet { UserDefaults.standard.set(badgeColours, forKey: "badgeColours") }
+    }
+
+    func badgeHue(for account: String) -> Theme.Hue? {
+        badgeColours[account.lowercased()].flatMap(Theme.Hue.init(rawValue:))
+    }
+
+    /// Nil goes back to the service's own colour.
+    func setBadgeHue(_ hue: Theme.Hue?, for account: String) {
+        badgeColours[account.lowercased()] = hue?.rawValue
+    }
+
     /// Off by default: errors, crashes, hangs and timings go to the
     /// GlitchTip address built into this copy of Mailer (Telemetry).
     var sendDiagnostics: Bool {
@@ -98,6 +113,7 @@ final class Preferences {
         loadRemoteImages = d.object(forKey: "loadRemoteImages") as? Bool ?? true
         companyLogos = d.bool(forKey: "companyLogos")
         contactPhotos = d.object(forKey: "contactPhotos") as? Bool ?? true
+        badgeColours = d.dictionary(forKey: "badgeColours") as? [String: String] ?? [:]
         sendDiagnostics = d.bool(forKey: "sendDiagnostics")
         suggestReplies = d.object(forKey: "suggestReplies") as? Bool ?? true
         ghostText = d.object(forKey: "ghostText") as? Bool ?? true

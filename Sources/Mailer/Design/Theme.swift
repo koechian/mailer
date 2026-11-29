@@ -57,7 +57,7 @@ enum Theme {
     static let accentInk  = Color(light: 0x2B5FC7, dark: 0x8DB0FF)
 
     /// Cued's hue palette: avatars without a photo, and the bucket tiles.
-    enum Hue: CaseIterable {
+    enum Hue: String, CaseIterable {
         case blue, violet, pink, orange, amber, green, teal, red, slate
         var fill: Color {
             switch self {

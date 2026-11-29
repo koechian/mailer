@@ -161,6 +161,7 @@ struct SettingsView: View {
     private func accountRow(_ a: Account) -> some View {
         HStack(spacing: 12) {
             AvatarView(email: a.email, name: a.displayName, account: a.email, picture: a.pictureURL, size: 32)
+                .overlay(alignment: .bottomTrailing) { BadgeColourButton(account: a).offset(x: 5, y: 5) }
             VStack(alignment: .leading, spacing: 2) {
                 Text(a.displayName).font(.calloutStrong).foregroundStyle(Theme.ink)
                 Text(sendAsLine(a)).font(.caption).foregroundStyle(Theme.muted).lineLimit(1)
@@ -236,5 +237,57 @@ struct ImportSheet: View {
         }
         .padding(24)
         .frame(width: 400)
+    }
+}
+
+/// An account's badge in Settings. Clicking it picks the colour the badge is
+/// drawn in everywhere, so accounts with the same service look different.
+private struct BadgeColourButton: View {
+    let account: Account
+    @State private var picking = false
+    @State private var hovering = false
+
+    var body: some View {
+        Button { picking = true } label: {
+            ProviderBadge(provider: account.provider, hue: Preferences.shared.badgeHue(for: account.email), size: 18)
+                .scaleEffect(hovering ? 1.12 : 1)
+                .animation(.easeOut(duration: 0.12), value: hovering)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .help("Badge colour")
+        .accessibilityLabel("Badge colour for \(account.email)")
+        .popover(isPresented: $picking, arrowEdge: .bottom) { BadgeColourPicker(account: account) }
+    }
+}
+
+private struct BadgeColourPicker: View {
+    let account: Account
+
+    var body: some View {
+        let chosen = Preferences.shared.badgeHue(for: account.email)
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Badge colour").font(.calloutStrong).foregroundStyle(Theme.ink)
+            HStack(spacing: 8) {
+                swatch(nil, selected: chosen == nil, help: "\(account.provider.title)'s own colour")
+                Divider().frame(height: 20)
+                ForEach(Theme.Hue.allCases, id: \.self) { hue in
+                    swatch(hue, selected: chosen == hue, help: hue.rawValue.capitalized)
+                }
+            }
+        }
+        .padding(14)
+    }
+
+    private func swatch(_ hue: Theme.Hue?, selected: Bool, help: String) -> some View {
+        Button { Preferences.shared.setBadgeHue(hue, for: account.email) } label: {
+            ProviderBadge(provider: account.provider, hue: hue, size: 22)
+                .padding(3)
+                .overlay(Circle().strokeBorder(selected ? Theme.accent : .clear, lineWidth: 2))
+        }
+        .buttonStyle(.plain)
+        .help(help)
+        .accessibilityLabel(help)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

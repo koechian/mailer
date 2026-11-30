@@ -375,6 +375,37 @@ struct GmailProvider: MailProvider {
         _ = try await api.sendRaw(mime, threadID: threadID)
     }
 
+    func saveDraft(_ draft: Draft, replyToRemoteID: String?, replacingRemoteID: String?) async throws -> SavedDraft {
+        let mime = try draft.mime()
+        let existingDraftID: String?
+        if let id = draft.remoteDraftID {
+            existingDraftID = id
+        } else if let replacingRemoteID {
+            existingDraftID = try? await api.draftID(forMessageID: replacingRemoteID)
+        } else {
+            existingDraftID = nil
+        }
+        let response: GmailAPI.DraftResponse
+        if let existingDraftID {
+            do {
+                response = try await api.updateDraft(existingDraftID, mime: mime, threadID: draft.threadID)
+            } catch GmailError.notFound {
+                response = try await api.createDraft(mime, threadID: draft.threadID)
+            }
+        } else {
+            response = try await api.createDraft(mime, threadID: draft.threadID)
+        }
+        return SavedDraft(remoteID: response.message.id, threadID: response.message.threadId, draftID: response.id)
+    }
+
+    func deleteDraft(remoteID: String, draftID: String?) async throws {
+        let resolved: String?
+        if let draftID { resolved = draftID } else { resolved = try? await api.draftID(forMessageID: remoteID) }
+        guard let resolved else { return }
+        do { try await api.deleteDraft(resolved) }
+        catch GmailError.notFound {}
+    }
+
     func attachmentData(_ attachment: Attachment, remoteID: String) async throws -> Data {
         guard let id = attachment.attachmentID else { throw MailerError("\(attachment.filename) can't be downloaded.") }
         return try await api.attachment(messageID: remoteID, attachmentID: id)

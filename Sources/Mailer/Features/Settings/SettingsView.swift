@@ -19,6 +19,8 @@ struct SettingsView: View {
     /// Sparkle keeps these; read when Settings opens.
     @State private var updatesChecked = false
     @State private var updatesInstalled = false
+    @State private var mcpPortText = ""
+    @State private var mcpConfigCopied = false
 
     var body: some View {
         ScrollView {
@@ -80,6 +82,73 @@ struct SettingsView: View {
                     Text("Runs on \(Writer.backend().title). Nothing you write leaves this Mac.")
                         .font(.caption).foregroundStyle(Theme.muted)
                 }
+
+                section("MCP Server") {
+                    Toggle("Enable local MCP server", isOn: $prefs.mcpEnabled).font(.callout)
+                    HStack(spacing: 8) {
+                        Circle()
+                            .fill(model.mcpRunning ? Theme.green : (model.mcpError != nil ? Theme.red : Theme.muted2))
+                            .frame(width: 7, height: 7)
+                        if model.mcpRunning {
+                            Text("Listening on http://127.0.0.1:\(model.mcpActivePort)/mcp")
+                                .font(.caption).foregroundStyle(Theme.body)
+                                .textSelection(.enabled)
+                        } else if let err = model.mcpError {
+                            Text("Failed to start: \(err)").font(.caption).foregroundStyle(Theme.red)
+                        } else {
+                            Text("Off. Only tools on this Mac with your Bearer token can connect.")
+                                .font(.caption).foregroundStyle(Theme.muted)
+                        }
+                    }
+                    Toggle("Allow AI tools to create and update drafts", isOn: $prefs.mcpAllowDrafts)
+                        .font(.callout)
+                        .disabled(!prefs.mcpEnabled)
+                    Text("Threads are read in AI-safe Markdown (hidden text and quoted replies stripped). Drafts are saved to Drafts for your review — Mailer never sends mail automatically.")
+                        .font(.caption).foregroundStyle(Theme.muted)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if model.accounts.count > 1 {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Accessible accounts").font(.captionStrong).foregroundStyle(Theme.muted)
+                            ForEach(model.accounts) { account in
+                                Toggle(prefs.accountLabel(for: account.email), isOn: Binding(
+                                    get: { prefs.isMCPAccountAllowed(account.email) },
+                                    set: { prefs.setMCPAccountAllowed($0, for: account.email) }
+                                ))
+                                .font(.callout)
+                                .disabled(!prefs.mcpEnabled)
+                            }
+                        }
+                        .padding(.top, 2)
+                    }
+                    HStack(spacing: 10) {
+                        Text("Port").font(.callout).foregroundStyle(Theme.muted)
+                        TextField("41731", text: $mcpPortText)
+                            .textFieldStyle(.roundedBorder)
+                            .frame(width: 84)
+                            .disabled(!prefs.mcpEnabled)
+                            .onSubmit { applyMCPPort() }
+                        Spacer()
+                        Button(mcpConfigCopied ? "Copied config" : "Copy MCP config") {
+                            let token = MCPServer.currentToken()
+                            let port = model.mcpActivePort > 0 ? model.mcpActivePort : prefs.mcpPort
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(MCPServer.clientConfigJSON(port: port, token: token), forType: .string)
+                            mcpConfigCopied = true
+                            Task {
+                                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                                mcpConfigCopied = false
+                            }
+                        }
+                        .buttonStyle(QuietButtonStyle(height: 30, fullWidth: false))
+                        Button("Regenerate token") {
+                            _ = model.regenerateMCPToken()
+                            mcpConfigCopied = false
+                        }
+                        .buttonStyle(QuietButtonStyle(height: 30, fullWidth: false))
+                    }
+                }
+                .onAppear { mcpPortText = String(prefs.mcpPort) }
+                .onChange(of: prefs.mcpEnabled) { _, _ in model.syncMCPServer() }
 
                 section("Privacy") {
                     Toggle("Load remote images", isOn: $prefs.loadRemoteImages).font(.callout)
@@ -202,6 +271,17 @@ struct SettingsView: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 64)
+    }
+
+    private func applyMCPPort() {
+        if let parsed = UInt16(mcpPortText.trimmingCharacters(in: .whitespaces)), parsed >= 1024 {
+            if prefs.mcpPort != parsed {
+                prefs.mcpPort = parsed
+                model.syncMCPServer()
+            }
+        } else {
+            mcpPortText = String(prefs.mcpPort)
+        }
     }
 
     private func sendAsLine(_ a: Account) -> String {

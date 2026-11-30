@@ -381,6 +381,49 @@ struct MicrosoftProvider: MailProvider {
         try await api.sendMIME(mime)
     }
 
+    func saveDraft(_ draft: Draft, replyToRemoteID: String?, replacingRemoteID: String?) async throws -> SavedDraft {
+        let payload = Self.draftPayload(draft)
+        let saved: GraphAPI.CreatedMessage
+        if let replacingRemoteID {
+            do {
+                saved = try await api.updateDraft(replacingRemoteID, payload)
+            } catch GraphError.notFound {
+                saved = try await createFreshDraft(draft, payload: payload, replyToRemoteID: replyToRemoteID)
+            }
+        } else {
+            saved = try await createFreshDraft(draft, payload: payload, replyToRemoteID: replyToRemoteID)
+        }
+        return SavedDraft(remoteID: saved.id, threadID: saved.conversationId ?? draft.threadID, draftID: saved.id)
+    }
+
+    private func createFreshDraft(_ draft: Draft, payload: GraphAPI.DraftPayload, replyToRemoteID: String?) async throws -> GraphAPI.CreatedMessage {
+        if let replyToRemoteID {
+            let reply = try await api.createReplyDraft(to: replyToRemoteID, all: !Draft.split(draft.cc).isEmpty)
+            return try await api.updateDraft(reply.id, payload)
+        }
+        return try await api.createDraft(payload)
+    }
+
+    static func draftPayload(_ draft: Draft) -> GraphAPI.DraftPayload {
+        func recipients(_ field: String) -> [GraphAPI.DraftPayload.Recipient] {
+            Draft.split(field).map { raw in
+                let (name, email) = MessageParser.splitAddress(raw)
+                return .init(emailAddress: .init(address: email, name: name.isEmpty ? nil : name))
+            }
+        }
+        return GraphAPI.DraftPayload(
+            subject: draft.subject,
+            body: .init(contentType: "text", content: draft.body),
+            toRecipients: recipients(draft.to),
+            ccRecipients: recipients(draft.cc)
+        )
+    }
+
+    func deleteDraft(remoteID: String, draftID: String?) async throws {
+        do { try await api.deleteMessage(draftID ?? remoteID) }
+        catch GraphError.notFound {}
+    }
+
     func attachmentData(_ attachment: Attachment, remoteID: String) async throws -> Data {
         let raw = try await api.mime(remoteID)
         guard let part = MIMEParser.parse(raw).part(section: attachment.partID) else {

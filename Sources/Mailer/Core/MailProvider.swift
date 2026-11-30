@@ -49,8 +49,25 @@ protocol MailProvider: Sendable {
     /// Sends a finished RFC 822 message, as a reply in `threadID` if given.
     func send(_ mime: Data, threadID: String?) async throws
 
+    /// Saves a draft on the provider (creating one, or replacing `replacingRemoteID`).
+    /// `replyToRemoteID` names the message being answered when creating a reply draft.
+    func saveDraft(_ draft: Draft, replyToRemoteID: String?, replacingRemoteID: String?) async throws -> SavedDraft
+
+    /// Removes a draft from the provider (when sent or discarded).
+    func deleteDraft(remoteID: String, draftID: String?) async throws
+
     /// An attachment's bytes.
     func attachmentData(_ attachment: Attachment, remoteID: String) async throws -> Data
+}
+
+/// What a provider reports back after saving a draft.
+struct SavedDraft: Equatable, Sendable {
+    /// The provider's message ID (stored in `message_remote`).
+    var remoteID: String
+    /// The provider's thread/conversation ID, if assigned.
+    var threadID: String?
+    /// Provider draft resource ID when distinct from `remoteID` (Gmail).
+    var draftID: String?
 }
 
 /// Failures every provider can report, which the sync engine handles the

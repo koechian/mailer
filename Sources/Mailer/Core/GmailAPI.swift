@@ -110,9 +110,37 @@ struct GmailAPI: Sendable {
     func trash(_ id: String) async throws { _ = try await send("POST", "messages/\(id)/trash", body: Optional<Int>.none) as Ignored }
     func untrash(_ id: String) async throws { _ = try await send("POST", "messages/\(id)/untrash", body: Optional<Int>.none) as Ignored }
 
+    struct DraftResponse: Decodable { let id: String; let message: Ref }
+    struct DraftList: Decodable {
+        struct Item: Decodable { let id: String; let message: Ref }
+        let drafts: [Item]?
+    }
+
     func sendRaw(_ mime: Data, threadID: String?) async throws -> Ref {
         struct S: Encodable { let raw: String; let threadId: String? }
         return try await send("POST", "messages/send", body: S(raw: mime.base64URLEncoded, threadId: threadID))
+    }
+
+    func createDraft(_ mime: Data, threadID: String?) async throws -> DraftResponse {
+        struct Msg: Encodable { let raw: String; let threadId: String? }
+        struct Body: Encodable { let message: Msg }
+        return try await send("POST", "drafts", body: Body(message: Msg(raw: mime.base64URLEncoded, threadId: threadID)))
+    }
+
+    func updateDraft(_ draftID: String, mime: Data, threadID: String?) async throws -> DraftResponse {
+        struct Msg: Encodable { let raw: String; let threadId: String? }
+        struct Body: Encodable { let message: Msg }
+        return try await send("PUT", "drafts/\(draftID)", body: Body(message: Msg(raw: mime.base64URLEncoded, threadId: threadID)))
+    }
+
+    func deleteDraft(_ draftID: String) async throws {
+        _ = try await send("DELETE", "drafts/\(draftID)", body: Optional<Int>.none) as Ignored
+    }
+
+    /// Resolves Gmail's draft resource ID from a draft's message ID.
+    func draftID(forMessageID messageID: String) async throws -> String? {
+        let list: DraftList = try await get("drafts", [.init(name: "maxResults", value: "100")])
+        return list.drafts?.first { $0.message.id == messageID }?.id
     }
 
     // MARK: Plumbing

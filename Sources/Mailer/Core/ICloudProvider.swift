@@ -463,6 +463,54 @@ struct ICloudProvider: MailProvider {
         }
     }
 
+    func saveDraft(_ draft: Draft, replyToRemoteID: String?, replacingRemoteID: String?) async throws -> SavedDraft {
+        guard let accountRow = store.accounts().first(where: { $0.email == self.account }) else {
+            throw MailerError("\(account) is not connected.")
+        }
+        var state = ICloudSyncState.decode(accountRow.syncState)
+        let mime = try draft.mime()
+        let messageID = draft.messageID
+        let existing = replacingRemoteID.flatMap(IMAPRemoteID.init(encoded:))
+        let folderName = state[.drafts]?.name ?? "Drafts"
+        let hasFolder = state[.drafts] != nil
+
+        let result = try await session.run { client -> (remoteID: String, created: ICloudSyncState.Folder?) in
+            var created: ICloudSyncState.Folder?
+            if !hasFolder {
+                try? await client.create(folderName)
+                let status = try await client.status(folderName)
+                created = .init(name: folderName, uidValidity: status.uidValidity, uidNext: status.uidNext,
+                                highestModseq: status.highestModseq, messages: status.exists)
+            }
+            let appended = try await client.append(mime, to: folderName, flags: ["\\Draft", "\\Seen"])
+            if let existing {
+                try await client.select(existing.folder)
+                try await client.store([existing.uid], add: true, flags: ["\\Deleted"])
+                try await client.expunge([existing.uid])
+            }
+            if let appended {
+                return (IMAPRemoteID(folder: folderName, uidValidity: appended.uidValidity, uid: appended.uid).encoded, created)
+            }
+            let status = try await client.select(folderName)
+            let uid = try await client.searchUIDs("HEADER Message-ID \(IMAPClient.quoted(messageID))").last ?? status.uidNext
+            return (IMAPRemoteID(folder: folderName, uidValidity: status.uidValidity, uid: uid).encoded, created)
+        }
+        if let created = result.created {
+            state[.drafts] = created
+            saveSyncState(state)
+        }
+        return SavedDraft(remoteID: result.remoteID, threadID: draft.threadID, draftID: nil)
+    }
+
+    func deleteDraft(remoteID: String, draftID: String?) async throws {
+        guard let remote = IMAPRemoteID(encoded: remoteID) else { return }
+        try await session.run { client in
+            try await client.select(remote.folder)
+            try await client.store([remote.uid], add: true, flags: ["\\Deleted"])
+            try await client.expunge([remote.uid])
+        }
+    }
+
     /// One attachment, fetched by its MIME section: the part's own header
     /// (for its transfer encoding) and its content, rather than the whole
     /// message.

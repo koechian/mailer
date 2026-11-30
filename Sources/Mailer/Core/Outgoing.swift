@@ -3,7 +3,7 @@ import Foundation
 /// A message being written. Built into RFC 822 and sent through the Gmail API
 /// from whichever "Send mail as" address was picked, so mail sent as
 /// an alias like hello@yourdomain.com goes out exactly as it does from Gmail on the web.
-struct Draft: Equatable, Identifiable {
+struct Draft: Equatable, Identifiable, Sendable {
     var id = UUID()
     var account: String
     var from: SendAs
@@ -16,6 +16,10 @@ struct Draft: Equatable, Identifiable {
     var references: String?
     var attachments: [URL] = []
     var messageToken = UUID().uuidString.lowercased()
+    /// Local store ID when this draft has already been saved in Drafts.
+    var savedMessageID: String? = nil
+    /// Provider draft resource ID when distinct from the message ID (Gmail).
+    var remoteDraftID: String? = nil
 
     /// Set here rather than left to the server, so a provider can find the
     /// sent copy again (iCloud may or may not file one in Sent itself). On
@@ -35,7 +39,7 @@ struct Draft: Equatable, Identifiable {
 
     // MARK: Replies
 
-    static func reply(to m: Message, all: Bool, account: Account) -> Draft {
+    static func reply(to m: Message, all: Bool, account: Account, includeQuoted: Bool = true) -> Draft {
         let me = Set(account.sendAs.map(\.email) + [account.email])
         // Reply from the address the mail was sent to, when it is one of ours.
         let from = account.sendAs.first { a in (m.to + m.cc).contains { $0.lowercased().contains(a.email) } }
@@ -47,10 +51,29 @@ struct Draft: Equatable, Identifiable {
             cc = (m.to + m.cc).filter { addr in !me.contains { addr.lowercased().contains($0) } && !to.contains(addr) }
         }
         let subject = m.subject.lowercased().hasPrefix("re:") ? m.subject : "Re: \(m.subject)"
+        let body = includeQuoted ? "\n\n" + quote(m) : ""
         return Draft(account: account.email, from: from, to: to.joined(separator: ", "), cc: cc.joined(separator: ", "),
-                     subject: subject, body: "\n\n" + quote(m), threadID: m.threadID,
+                     subject: subject, body: body, threadID: m.threadID,
                      inReplyTo: m.messageIDHeader,
                      references: [m.references, m.messageIDHeader].compactMap { $0 }.joined(separator: " "))
+    }
+
+    /// Reopens a saved message in Drafts as an editable `Draft`.
+    static func fromDraftMessage(_ m: Message, account: Account, remoteDraftID: String? = nil) -> Draft {
+        let from = account.sendAs.first { $0.email.caseInsensitiveCompare(m.fromEmail) == .orderedSame }
+            ?? account.sendAs.first
+            ?? SendAs(email: account.email, name: account.name ?? "", isDefault: true)
+        let body = m.bodyText.isEmpty ? (m.bodyHTML.map(MessageParser.htmlToText) ?? "") : m.bodyText
+        let refs = m.references?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let inReplyTo = refs?.split(whereSeparator: \.isWhitespace).last.map(String.init)
+        return Draft(account: account.email, from: from,
+                     to: m.to.joined(separator: ", "), cc: m.cc.joined(separator: ", "),
+                     subject: m.subject, body: body,
+                     threadID: m.threadID.isEmpty ? nil : m.threadID,
+                     inReplyTo: inReplyTo,
+                     references: (refs?.isEmpty == false) ? refs : nil,
+                     savedMessageID: m.id,
+                     remoteDraftID: remoteDraftID)
     }
 
     static func forward(_ m: Message, account: Account) -> Draft {

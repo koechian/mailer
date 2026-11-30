@@ -125,9 +125,49 @@ struct GraphAPI: Sendable {
                            contentType: "application/json")
     }
 
+    struct CreatedMessage: Decodable, Sendable {
+        let id: String
+        let conversationId: String?
+    }
+
+    struct DraftPayload: Encodable, Sendable {
+        struct Recipient: Encodable, Sendable {
+            struct EmailAddress: Encodable, Sendable { let address: String; let name: String? }
+            let emailAddress: EmailAddress
+        }
+        struct Body: Encodable, Sendable { let contentType: String; let content: String }
+        var subject: String?
+        var body: Body?
+        var toRecipients: [Recipient]?
+        var ccRecipients: [Recipient]?
+    }
+
     /// Sends a finished MIME message; Outlook saves it in Sent Items.
     func sendMIME(_ mime: Data) async throws {
         _ = try await send("POST", "me/sendMail", body: Data(mime.base64EncodedString().utf8), contentType: "text/plain")
+    }
+
+    func createDraft(_ payload: DraftPayload) async throws -> CreatedMessage {
+        let data = try await send("POST", "me/messages", body: try JSONEncoder().encode(payload), contentType: "application/json")
+        return try JSONDecoder().decode(CreatedMessage.self, from: data)
+    }
+
+    func createReplyDraft(to messageID: String, all: Bool) async throws -> CreatedMessage {
+        let endpoint = all ? "me/messages/\(messageID)/createReplyAll" : "me/messages/\(messageID)/createReply"
+        let data = try await send("POST", endpoint, body: Data("{}".utf8), contentType: "application/json")
+        return try JSONDecoder().decode(CreatedMessage.self, from: data)
+    }
+
+    func updateDraft(_ id: String, _ payload: DraftPayload) async throws -> CreatedMessage {
+        let data = try await send("PATCH", "me/messages/\(id)", body: try JSONEncoder().encode(payload), contentType: "application/json")
+        return try JSONDecoder().decode(CreatedMessage.self, from: data)
+    }
+
+    func deleteMessage(_ id: String) async throws {
+        var request = URLRequest(url: url("me/messages/\(id)", [:]))
+        request.httpMethod = "DELETE"
+        request.timeoutInterval = 30
+        _ = try await performRaw(request)
     }
 
     // MARK: Plumbing

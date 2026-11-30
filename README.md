@@ -34,6 +34,11 @@ Needs macOS 15 or later on an Apple silicon Mac.
   use to slip instructions to an AI that you never saw. Images can be saved alongside in a
   folder; addresses are left out unless you ask. A preview shows exactly what will be handed
   over.
+- **Local MCP server.** Turn on **Settings → MCP Server** to let AI tools on your Mac (Claude
+  Code, T3 Code, Cursor, Codex) search your local mail, read full threads in AI-safe Markdown,
+  and draft or revise replies in your Drafts folder. Loopback-only (`127.0.0.1`), protected by
+  a Keychain Bearer token, with per-account controls — and Mailer never sends email
+  automatically: every AI draft waits for your review.
 - **Writing help, on your Mac only.** Three faint suggested replies under each email from a
   person, ghost text while you write (**Tab** or **→** takes it), and grammar fixes on
   sentences you've finished (⌘Z undoes). Suggestions never add a number (time, date, amount)
@@ -72,9 +77,10 @@ Where Mailer is going, roughly in order:
 2. **A smart inbox.** Mail sorted before you see it: your own rules first, then a model
    reading and filing what the rules don't cover, kept as tags you can see and change.
 3. **An AI layer.** One interface for the writing and sorting models, on your Mac by default,
-   with cloud models such as Claude opted into feature by feature. On top of it, assistant
-   actions over your mail, and a local MCP server so AI tools on your Mac can search and read
-   mail with your say-so.
+   with cloud models such as Claude opted into feature by feature. The local MCP server now
+   supports searching mail, reading threads in AI-safe Markdown, and drafting/updating replies
+   in Drafts; next up: a thin `mailer-mcp` stdio bridge for stdio-only clients, attachment
+   retrieval (`get_attachment`), and assistant triage actions.
 4. **Images inside Mailer.** Attachments and images previewed in the app instead of in
    Preview.
 5. **Speed, measured.** Every change to a hot path is timed before and after (see
@@ -249,6 +255,7 @@ including what was measured and what was tried first.
 | Screens: inbox, reader, compose, settings, onboarding | `Sources/Mailer/Features/` |
 | Showing an email: privacy rules, loading, tracking pixels | `Features/Reader/HTMLView.swift`, `Features/Reader/TrackingImageFilter.swift` |
 | Export for AI | `Core/ThreadExport.swift`, `Core/MailMarkdown.swift`, `Core/QuotedHistory.swift`, `Features/Reader/ExportSheet.swift` |
+| Local MCP server (Streamable HTTP, JSON-RPC 2.0, read & draft tools) | `Core/MCP/MCPProtocol.swift`, `Core/MCP/MCPTools.swift`, `Core/MCP/MCPServer.swift` |
 | Google sign-in (PKCE, one refresh token per account in the Keychain) | `Core/GoogleAuth.swift`, `Core/Config.swift` |
 | Gmail REST calls, Gmail JSON → message, Gmail labels ↔ neutral state | `Core/GmailAPI.swift`, `Core/MessageParser.swift`, `Core/GmailMapping.swift` |
 | SQLite + FTS5 database, its schema and migrations | `Core/Store.swift`, `Core/Models.swift` |

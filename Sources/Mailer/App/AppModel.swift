@@ -20,7 +20,26 @@ enum ListItem: Identifiable, Equatable {
 struct Toast: Equatable, Identifiable {
     let id = UUID()
     var text: String
-    var undo: (() -> Void)?
+    var actionTitle: String = "Undo"
+    var isUndo: Bool = true
+    var action: (() -> Void)?
+
+    var undo: (() -> Void)? { isUndo ? action : nil }
+
+    init(text: String, undo: (() -> Void)? = nil) {
+        self.text = text
+        self.actionTitle = "Undo"
+        self.isUndo = true
+        self.action = undo
+    }
+
+    init(text: String, actionTitle: String, action: @escaping () -> Void) {
+        self.text = text
+        self.actionTitle = actionTitle
+        self.isUndo = false
+        self.action = action
+    }
+
     static func == (a: Toast, b: Toast) -> Bool { a.id == b.id }
 }
 
@@ -58,6 +77,10 @@ final class AppModel {
     var addingAccount = false
     /// A new version is downloaded and installs when Mailer quits.
     var updateReady: Updates.Ready?
+    /// Local MCP server state, shown in Settings → MCP Server.
+    private(set) var mcpRunning = false
+    private(set) var mcpActivePort: UInt16 = 0
+    private(set) var mcpError: String?
     /// Accounts with no Google sign-in (revoked, expired, or issued to
     /// another Google project). Settings offers to sign them in again.
     private(set) var signedOut: Set<String> = []
@@ -88,6 +111,7 @@ final class AppModel {
         }
         Notifier.shared.setUp()
         Notifier.shared.open = { [weak self] account, id in self?.open(account: account, messageID: id) }
+        Notifier.shared.openDraft = { [weak self] account, id in self?.openDraft(account: account, messageID: id) }
         Notifier.shared.foundCode = { [weak self] code in
             self?.codes.insert(code, at: 0)
             self?.codes = Array((self?.codes ?? []).prefix(5))
@@ -102,6 +126,7 @@ final class AppModel {
                 self?.codeCopied()
             }
         }
+        syncMCPServer()
         guard !isDemo else {
             lastSync = Date()
             simulateArrivalIfAsked()
@@ -530,9 +555,29 @@ final class AppModel {
 
     func select(_ item: ListItem) {
         switch item {
-        case .thread(let m, _, _): selection = m.id
+        case .thread(let m, _, _):
+            if mailbox == .drafts || m.state.roles.contains(.drafts) {
+                openDraft(m)
+            } else {
+                selection = m.id
+            }
         case .section: break
         }
+    }
+
+    /// Opens a saved draft in `ComposeView`, bringing Mailer to the front when
+    /// triggered from a notification or external action.
+    func openDraft(account: String, messageID: String) {
+        showMainWindow()
+        searchText = ""
+        mailbox = .drafts
+        if let full = store.message(messageID) { openDraft(full) }
+    }
+
+    func openDraft(_ m: Message) {
+        guard let full = store.message(m.id) else { return }
+        let acc = account(full.account) ?? Account(email: full.account)
+        composing = Draft.fromDraftMessage(full, account: acc, remoteDraftID: store.remoteDraftID(for: full.id))
     }
 
     func move(_ delta: Int) {
@@ -794,6 +839,59 @@ final class AppModel {
         }
     }
 
+    /// Saves a draft to the provider (or locally in demo mode) and immediately
+    /// updates the local store so it shows up in Drafts without waiting for sync.
+    @discardableResult
+    func saveDraft(_ draft: Draft, replyToRemoteID: String? = nil) async throws -> Message {
+        let existingRemote = draft.savedMessageID.flatMap { store.remoteID(for: $0) }
+        var effectiveDraft = draft
+        if effectiveDraft.remoteDraftID == nil, let id = draft.savedMessageID {
+            effectiveDraft.remoteDraftID = store.remoteDraftID(for: id)
+        }
+        let saved: SavedDraft?
+        if isDemo {
+            saved = SavedDraft(remoteID: existingRemote ?? "demo-draft-\(draft.id.uuidString.lowercased())",
+                               threadID: draft.threadID, draftID: nil)
+        } else {
+            saved = try await provider(draft.account).saveDraft(effectiveDraft, replyToRemoteID: replyToRemoteID,
+                                                                replacingRemoteID: existingRemote)
+        }
+        let message = store.saveLocalDraft(effectiveDraft, remoteID: saved?.remoteID,
+                                           threadID: saved?.threadID ?? draft.threadID, draftID: saved?.draftID)
+        scheduleReload()
+        return message
+    }
+
+    /// Saves the draft currently open in `ComposeView` and closes the editor.
+    func saveCurrentDraft(_ draft: Draft) {
+        composing = nil
+        Task {
+            do {
+                _ = try await saveDraft(draft)
+                toast = Toast(text: "Saved to Drafts")
+            } catch {
+                Log.error("saving draft for \(draft.account) failed", error)
+                self.error = "Couldn't save draft: \(error.localizedDescription)"
+                self.composing = draft
+            }
+        }
+    }
+
+    /// Discards the open draft; if it was saved in Drafts, removes it locally
+    /// and on the provider too.
+    func discardDraft(_ draft: Draft) {
+        composing = nil
+        guard let savedID = draft.savedMessageID else { return }
+        let remoteID = store.remoteID(for: savedID)
+        let draftID = draft.remoteDraftID ?? store.remoteDraftID(for: savedID)
+        store.delete(ids: [savedID])
+        scheduleReload()
+        guard !isDemo, let remoteID else { return }
+        Task {
+            try? await provider(draft.account).deleteDraft(remoteID: remoteID, draftID: draftID)
+        }
+    }
+
     /// Sends after a 5-second window in which Undo takes it back.
     func send(_ draft: Draft) {
         composing = nil
@@ -802,10 +900,24 @@ final class AppModel {
             try? await Task.sleep(nanoseconds: 5_000_000_000)
             guard !Task.isCancelled, let self else { return }
             self.pendingSends[id] = nil
-            if self.isDemo { self.toast = Toast(text: "Sent"); return }
+            let savedID = draft.savedMessageID
+            let savedRemoteID = savedID.flatMap { self.store.remoteID(for: $0) }
+            let savedDraftID = draft.remoteDraftID ?? savedID.flatMap { self.store.remoteDraftID(for: $0) }
+            if self.isDemo {
+                if let savedID { self.store.delete(ids: [savedID]); self.scheduleReload() }
+                self.toast = Toast(text: "Sent")
+                return
+            }
             do {
                 let mime = try draft.mime()
                 try await self.provider(draft.account).send(mime, threadID: draft.threadID)
+                if let savedID {
+                    self.store.delete(ids: [savedID])
+                    self.scheduleReload()
+                    if let savedRemoteID {
+                        try? await self.provider(draft.account).deleteDraft(remoteID: savedRemoteID, draftID: savedDraftID)
+                    }
+                }
                 self.toast = Toast(text: "Sent")
                 await SyncEngine.shared.sync(draft.account)
             } catch {
@@ -843,6 +955,54 @@ final class AppModel {
     func threadExport() -> ThreadExport {
         let me = Set(accounts.flatMap { [$0.email] + $0.sendAs.map(\.email) }.map { $0.lowercased() })
         return ThreadExport(thread: thread, me: me)
+    }
+
+    // MARK: Local MCP server
+
+    func syncMCPServer() {
+        let prefs = Preferences.shared
+        guard prefs.mcpEnabled else {
+            MCPServer.shared.stop()
+            mcpRunning = false
+            mcpActivePort = 0
+            mcpError = nil
+            return
+        }
+        let port = prefs.mcpPort
+        let token = MCPServer.currentToken()
+        let service = MCPService(backend: .live(model: self, prefs: prefs))
+        Task {
+            do {
+                let bound = try await MCPServer.shared.start(port: port, token: token, service: service)
+                self.mcpRunning = true
+                self.mcpActivePort = bound
+                self.mcpError = nil
+            } catch {
+                self.mcpRunning = false
+                self.mcpActivePort = 0
+                self.mcpError = error.localizedDescription
+            }
+        }
+    }
+
+    @discardableResult
+    func regenerateMCPToken() -> String {
+        let token = MCPServer.regenerateToken()
+        MCPServer.shared.updateToken(token)
+        toast = Toast(text: "MCP token regenerated")
+        return token
+    }
+
+    /// Called when an external AI client creates or updates a draft via MCP.
+    /// Never interrupts an email you're already writing; shows a clickable
+    /// toast and macOS notification to open and review it.
+    func notifyExternalDraft(_ message: Message) {
+        let label = message.subject.isEmpty ? "(no subject)" : message.subject
+        toast = Toast(text: "Draft ready: \(label)", actionTitle: "Open draft") { [weak self] in
+            self?.openDraft(account: message.account, messageID: message.id)
+        }
+        Notifier.shared.postDraftReady(account: message.account, messageID: message.id,
+                                       subject: message.subject, snippet: message.snippet)
     }
 
     func openAttachment(_ a: Attachment, of m: Message) {

@@ -225,10 +225,15 @@ struct ToastView: View {
             if let toast = model.toast {
                 HStack(spacing: 14) {
                     Text(toast.text).font(.calloutStrong).foregroundStyle(Theme.onPrimary)
-                    if let undo = toast.undo {
-                        Button("Undo") { undo(); model.toast = nil }
-                            .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.onPrimary.opacity(0.7))
-                            .keyboardShortcut("z", modifiers: .command)
+                    if let action = toast.action {
+                        if toast.isUndo {
+                            Button(toast.actionTitle) { action(); model.toast = nil }
+                                .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.onPrimary.opacity(0.7))
+                                .keyboardShortcut("z", modifiers: .command)
+                        } else {
+                            Button(toast.actionTitle) { action(); model.toast = nil }
+                                .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.onPrimary.opacity(0.85))
+                        }
                     }
                 }
                 .padding(.horizontal, 16)

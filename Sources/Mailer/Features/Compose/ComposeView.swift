@@ -77,6 +77,12 @@ struct ComposeView: View {
                 .focusable(false)
                 .help("Send (⌘↩)")
                 IconButton(icon: .attachment, help: "Attach files") { attach() }
+                Button("Save draft") { model.saveCurrentDraft(draft) }
+                    .buttonStyle(QuietButtonStyle(height: 34, fullWidth: false))
+                    .help("Save to Drafts")
+                if draft.savedMessageID != nil {
+                    IconButton(icon: .trash, help: "Delete draft", tint: Theme.red) { model.discardDraft(draft) }
+                }
                 Spacer()
                 Text("⌘↩ to send").font(.caption).foregroundStyle(Theme.muted2)
             }

@@ -53,6 +53,12 @@ final class Store: @unchecked Sendable {
         CREATE TABLE IF NOT EXISTS not_spam_senders(
             account TEXT NOT NULL, sender TEXT NOT NULL, PRIMARY KEY(account, sender)) WITHOUT ROWID
         """)
+        // Provider draft resource IDs (Gmail's draft ID differs from its message ID).
+        exec("""
+        CREATE TABLE IF NOT EXISTS draft_meta(
+            message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+            remote_draft_id TEXT)
+        """)
     }
 
     deinit { sqlite3_close(db) }
@@ -348,6 +354,66 @@ final class Store: @unchecked Sendable {
                 run("DELETE FROM messages WHERE id=?", [id])
             }
             exec("COMMIT")
+        }
+    }
+
+    // MARK: Drafts
+
+    /// Saves or updates a draft in the local store so it appears in Drafts
+    /// immediately (before the next provider sync) and maps cleanly to the
+    /// provider's remote ID and draft resource ID.
+    @discardableResult
+    func saveLocalDraft(_ draft: Draft, remoteID: String?, threadID: String?, draftID: String?) -> Message {
+        let messageID = draft.savedMessageID
+            ?? remoteID.flatMap { self.localID(account: draft.account, remoteID: $0) }
+            ?? UUID().uuidString.lowercased()
+        let effectiveThreadID = threadID ?? draft.threadID ?? draft.messageToken
+        let snippet = draft.body
+            .replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let message = Message(
+            id: messageID, account: draft.account, threadID: effectiveThreadID,
+            date: Date(), fromName: draft.from.name, fromEmail: draft.from.email,
+            to: Draft.split(draft.to), cc: Draft.split(draft.cc), replyTo: nil,
+            subject: draft.subject, snippet: String(snippet.prefix(160)),
+            bodyText: draft.body, bodyHTML: nil,
+            state: MailState(roles: [.drafts], isUnread: false, isFlagged: false, tags: []),
+            attachments: [], category: .people, verified: true,
+            messageIDHeader: draft.messageID, references: draft.references,
+            listUnsubscribe: nil)
+        sync {
+            exec("BEGIN")
+            write(message)
+            if let remoteID {
+                run("DELETE FROM message_remote WHERE message_id=?", [messageID])
+                run("INSERT OR REPLACE INTO message_remote(account, remote_id, message_id) VALUES(?,?,?)",
+                    [draft.account, remoteID, messageID])
+            }
+            if let draftID {
+                run("INSERT OR REPLACE INTO draft_meta(message_id, remote_draft_id) VALUES(?,?)", [messageID, draftID])
+            }
+            exec("COMMIT")
+        }
+        return message
+    }
+
+    func remoteDraftID(for messageID: String) -> String? {
+        sync { query("SELECT remote_draft_id FROM draft_meta WHERE message_id=?", [messageID]) { $0.text(0) }.first ?? nil }
+    }
+
+    /// Drafts belonging to a conversation, newest first.
+    func drafts(forThread threadID: String, account: String) -> [Message] {
+        sync {
+            query("SELECT \(Self.summaryColumns) FROM messages WHERE account=? AND thread_id=? AND in_drafts = 1 ORDER BY date DESC",
+                  [account, threadID], Self.row)
+        }
+    }
+
+    /// Distinct accounts that hold messages in `threadID`.
+    func accounts(holdingThread threadID: String) -> [String] {
+        sync {
+            query("SELECT DISTINCT account FROM messages WHERE thread_id=? ORDER BY account", [threadID]) { $0.text(0) ?? "" }
+                .filter { !$0.isEmpty }
         }
     }
 

@@ -250,6 +250,15 @@ enum IMAPResponse {
         return IMAPCopiedUIDs(uidValidity: validity, uids: Dictionary(zip(source, target), uniquingKeysWith: { first, _ in first }))
     }
 
+    /// The new UID of an appended message from a tagged `[APPENDUID v uid]`.
+    static func appendUID(_ line: String) -> (uidValidity: UInt32, uid: UInt32)? {
+        let upper = line.uppercased()
+        guard let r = upper.range(of: "[APPENDUID "), let end = upper[r.upperBound...].firstIndex(of: "]") else { return nil }
+        let parts = upper[r.upperBound..<end].split(separator: " ")
+        guard parts.count == 2, let validity = UInt32(parts[0]), let uid = UInt32(parts[1]) else { return nil }
+        return (validity, uid)
+    }
+
     /// `* STATUS "INBOX" (MESSAGES 3 UIDNEXT 4 UIDVALIDITY 5 HIGHESTMODSEQ 6)`.
     static func status(_ response: Data) throws -> IMAPMailboxStatus? {
         let values = try IMAPTokenizer.values(response)

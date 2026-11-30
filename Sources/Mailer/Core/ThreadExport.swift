@@ -96,6 +96,9 @@ struct ThreadExport {
             + "oldest first, as its sender wrote it.")
         lines.append("")
         lines.append("**Participants:** " + participants().joined(separator: ", "))
+        if let threadID = thread.first?.threadID, !threadID.isEmpty {
+            lines.append("**Thread ID:** `\(threadID)`")
+        }
         return lines.joined(separator: "\n")
     }
 

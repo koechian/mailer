@@ -15,6 +15,8 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
 
     /// Opens a message: (account, message id).
     var open: ((String, String) -> Void)?
+    /// Opens a saved draft in ComposeView: (account, message id).
+    var openDraft: ((String, String) -> Void)?
     /// A code was found, for the menu bar list.
     var foundCode: ((FoundCode) -> Void)?
     /// A code was copied (from the notification or the menu).
@@ -25,14 +27,18 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
     private let center = UNUserNotificationCenter.current()
     private static let codeCategory = "mailer.code"
     private static let mailCategory = "mailer.mail"
+    private static let draftCategory = "mailer.draft"
     private static let copyAction = "mailer.copy"
+    private static let openDraftAction = "mailer.openDraft"
 
     func setUp() {
         center.delegate = self
         let copy = UNNotificationAction(identifier: Self.copyAction, title: "Copy code", options: [])
+        let openDraft = UNNotificationAction(identifier: Self.openDraftAction, title: "Open draft", options: [.foreground])
         center.setNotificationCategories([
             UNNotificationCategory(identifier: Self.codeCategory, actions: [copy], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Self.mailCategory, actions: [], intentIdentifiers: [])
+            UNNotificationCategory(identifier: Self.mailCategory, actions: [], intentIdentifiers: []),
+            UNNotificationCategory(identifier: Self.draftCategory, actions: [openDraft], intentIdentifiers: [])
         ])
     }
 
@@ -126,6 +132,20 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         center.add(UNNotificationRequest(identifier: "mail-\(m.id)", content: content, trigger: nil))
     }
 
+    /// Notifies that an AI tool saved a draft via the MCP server. Clicking it
+    /// opens that draft directly in ComposeView without disturbing anything
+    /// already open unless clicked.
+    func postDraftReady(account: String, messageID: String, subject: String, snippet: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "Draft ready"
+        content.subtitle = subject.isEmpty ? "(no subject)" : subject
+        content.body = snippet.isEmpty ? "Click to review and send in Mailer." : snippet
+        content.categoryIdentifier = Self.draftCategory
+        content.userInfo = ["account": account, "id": messageID, "kind": "draft"]
+        content.sound = .default
+        center.add(UNNotificationRequest(identifier: "draft-\(messageID)", content: content, trigger: nil))
+    }
+
     /// `byYou` is false for the automatic copy, which must not count as
     /// "done with it" — the menu bar code icon stays until you copy it.
     func copy(_ code: String, byYou: Bool = true) {
@@ -146,10 +166,13 @@ final class Notifier: NSObject, UNUserNotificationCenterDelegate {
         let account = info["account"] as? String ?? ""
         let id = info["id"] as? String ?? ""
         let code = info["code"] as? String
+        let kind = info["kind"] as? String
         let action = response.actionIdentifier
         await MainActor.run {
             if action == Self.copyAction, let code {
                 self.copy(code)
+            } else if action == Self.openDraftAction || (action == UNNotificationDefaultActionIdentifier && kind == "draft") {
+                self.openDraft?(account, id)
             } else if action == UNNotificationDefaultActionIdentifier {
                 self.open?(account, id)
             }

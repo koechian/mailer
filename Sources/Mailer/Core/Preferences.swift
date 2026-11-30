@@ -52,6 +52,24 @@ final class Preferences {
     var ghostText: Bool { didSet { UserDefaults.standard.set(ghostText, forKey: "ghostText") } }
     var fixGrammar: Bool { didSet { UserDefaults.standard.set(fixGrammar, forKey: "fixGrammar") } }
 
+    /// Local MCP server (Core/MCP/MCPServer.swift). Off by default until turned on in Settings.
+    var mcpEnabled: Bool { didSet { UserDefaults.standard.set(mcpEnabled, forKey: "mcpEnabled") } }
+    var mcpAllowDrafts: Bool { didSet { UserDefaults.standard.set(mcpAllowDrafts, forKey: "mcpAllowDrafts") } }
+    var mcpPort: UInt16 { didSet { UserDefaults.standard.set(Int(mcpPort), forKey: "mcpPort") } }
+    /// Lowercased account addresses excluded from MCP access.
+    private(set) var mcpDisabledAccounts: Set<String> {
+        didSet { UserDefaults.standard.set(Array(mcpDisabledAccounts).sorted(), forKey: "mcpDisabledAccounts") }
+    }
+
+    func isMCPAccountAllowed(_ account: String) -> Bool {
+        !mcpDisabledAccounts.contains(account.lowercased())
+    }
+
+    func setMCPAccountAllowed(_ allowed: Bool, for account: String) {
+        let lower = account.lowercased()
+        if allowed { mcpDisabledAccounts.remove(lower) } else { mcpDisabledAccounts.insert(lower) }
+    }
+
     /// On by default: email loads in full, with its tracking images removed
     /// first (TrackingImageFilter). Off blocks every remote image and style.
     var loadRemoteImages: Bool {
@@ -135,6 +153,11 @@ final class Preferences {
         suggestReplies = d.object(forKey: "suggestReplies") as? Bool ?? true
         ghostText = d.object(forKey: "ghostText") as? Bool ?? true
         fixGrammar = d.object(forKey: "fixGrammar") as? Bool ?? true
+        mcpEnabled = d.bool(forKey: "mcpEnabled")
+        mcpAllowDrafts = d.object(forKey: "mcpAllowDrafts") as? Bool ?? true
+        let savedPort = d.integer(forKey: "mcpPort")
+        mcpPort = (1024...65535).contains(savedPort) ? UInt16(savedPort) : MCPServer.defaultPort
+        mcpDisabledAccounts = Set((d.stringArray(forKey: "mcpDisabledAccounts") ?? []).map { $0.lowercased() })
         openAtLogin = SMAppService.mainApp.status == .enabled
     }
 }

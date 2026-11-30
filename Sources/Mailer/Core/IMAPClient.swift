@@ -272,10 +272,13 @@ actor IMAPClient {
         }
     }
 
-    /// Saves a message into a mailbox (a sent copy into Sent).
-    func append(_ message: Data, to mailbox: String, flags: [String]) async throws {
-        try await execute("APPEND \(Self.mailboxName(mailbox)) (\(flags.joined(separator: " "))) {\(message.count)}",
-                          literal: message, timeout: 120)
+    /// Saves a message into a mailbox (a sent copy into Sent, or a draft into Drafts).
+    /// Returns the server's `[APPENDUID validity uid]` when reported (UIDPLUS).
+    @discardableResult
+    func append(_ message: Data, to mailbox: String, flags: [String]) async throws -> (uidValidity: UInt32, uid: UInt32)? {
+        let result = try await execute("APPEND \(Self.mailboxName(mailbox)) (\(flags.joined(separator: " "))) {\(message.count)}",
+                                       literal: message, timeout: 120)
+        return IMAPResponse.appendUID(result.status)
     }
 
     func noop() async throws {

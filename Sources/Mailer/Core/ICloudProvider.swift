@@ -383,6 +383,46 @@ struct ICloudProvider: MailProvider {
         if !saved.isEmpty { await events.storeChanged() }
     }
 
+    func searchRemote(_ query: SearchQuery, limit: Int) async throws -> Int {
+        guard let account = store.accounts().first(where: { $0.email == self.account }) else { return 0 }
+        let state = ICloudSyncState.decode(account.syncState)
+        let criteria = query.imapCriteria()
+        let roles: [MailboxRole]
+        switch query.scope {
+        case .inbox, .other: roles = [.inbox]
+        case .sent: roles = [.sent]
+        case .drafts: roles = [.drafts]
+        case .archive: roles = [.archive]
+        case .trash: roles = [.trash]
+        case .spam: roles = [.spam]
+        case .pinned, .anywhere, nil: roles = Self.importedRoles
+        }
+        let provider = self
+        let saved = try await session.run { client in
+            var saved: [Message] = []
+            var remaining = limit
+            for role in roles where remaining > 0 {
+                guard let folder = state[role] else { continue }
+                let status = try await client.select(folder.name)
+                guard status.uidValidity == folder.uidValidity else { continue }
+                let held = provider.store.remoteIDs(account: provider.account,
+                                                    prefix: IMAPRemoteID.prefix(folder: folder.name, uidValidity: folder.uidValidity))
+                let uids = try await client.searchUIDs(criteria)
+                    .filter { held[provider.remoteID(in: folder, uid: $0)] == nil }
+                    .sorted(by: >)
+                let slice = Array(uids.prefix(remaining))
+                guard !slice.isEmpty else { continue }
+                let listed = try await client.fetch(slice, items: "UID RFC822.SIZE")
+                let downloaded = try await provider.download(listed, from: folder, role: role, client: client)
+                saved += downloaded
+                remaining -= downloaded.count
+            }
+            return saved
+        }
+        if !saved.isEmpty { await events.storeChanged() }
+        return saved.count
+    }
+
     // MARK: Changes
 
     func normalised(_ state: MailState, to: [String]) -> MailState { IMAPMapping.normalised(state) }

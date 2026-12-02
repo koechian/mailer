@@ -18,6 +18,12 @@ struct MessageList: View {
                             ForEach(model.items) { item in
                                 row(item).id(item.id)
                             }
+                            if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty, model.canSearchServer {
+                                ServerSearchFooter(model: model)
+                                    .padding(.horizontal, 16)
+                                    .padding(.top, 12)
+                                    .padding(.bottom, 6)
+                            }
                         }
                         .padding(.bottom, 8)
                     }
@@ -48,23 +54,42 @@ struct MessageList: View {
                 Text(model.mailbox.title).font(.bodyStrong).foregroundStyle(Theme.ink)
             }
             Spacer()
+            if !model.searchText.isEmpty {
+                Button { model.attachmentsOnly.toggle() } label: {
+                    IconView(.attachment, size: 15)
+                        .foregroundStyle(model.attachmentsOnly ? Theme.accent : Theme.muted)
+                }
+                .buttonStyle(.plain)
+                .help(model.attachmentsOnly ? "Showing mail with attachments" : "Filter to mail with attachments")
+            }
             Menu {
                 Picker("Show", selection: $model.unreadOnly) {
                     Text("All mail").tag(false)
                     Text("Unread only").tag(true)
                 }
                 .pickerStyle(.inline)
+                Divider()
+                Toggle("With attachments", isOn: $model.attachmentsOnly)
             } label: {
-                IconView(.filter, size: 17).foregroundStyle(model.unreadOnly ? Theme.accent : Theme.muted)
+                IconView(.filter, size: 17).foregroundStyle((model.unreadOnly || model.attachmentsOnly) ? Theme.accent : Theme.muted)
             }
             .menuStyle(.button)
             .buttonStyle(.plain)
             .menuIndicator(.hidden)
             .fixedSize()
-            .help(model.unreadOnly ? "Showing unread only" : "Filter")
+            .help(filterHelp)
         }
         .padding(.horizontal, 16)
         .frame(height: 46)
+    }
+
+    private var filterHelp: String {
+        switch (model.unreadOnly, model.attachmentsOnly) {
+        case (true, true): "Showing unread mail with attachments"
+        case (true, false): "Showing unread only"
+        case (false, true): "Showing mail with attachments"
+        case (false, false): "Filter"
+        }
     }
 
     /// Select mode: how many, then Mark read · Archive · Delete, and Done.
@@ -332,6 +357,10 @@ struct EmptyList: View {
             Text(title).font(.bodyStrong).foregroundStyle(Theme.ink)
             Text(detail).font(.callout).foregroundStyle(Theme.muted).multilineTextAlignment(.center)
                 .frame(maxWidth: 260)
+            if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty, model.canSearchServer {
+                ServerSearchFooter(model: model)
+                    .padding(.top, 6)
+            }
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -345,8 +374,54 @@ struct EmptyList: View {
     }
 
     private var detail: String {
-        if !model.searchText.isEmpty { return "Search looks through mail saved on this Mac. Import older mail from Settings to search further back." }
+        if !model.searchText.isEmpty {
+            return model.canSearchServer
+                ? "Not in mail saved on this Mac. Search the server to check older or unimported mail."
+                : "Search looks through mail saved on this Mac. Import older mail from Settings to search further back."
+        }
         if model.mailbox == .inbox { return "New mail appears here the moment Gmail receives it." }
         return "Mail here shows up as it arrives or when you import older mail."
+    }
+}
+
+/// On-demand server search control shown below search results and in the empty
+/// search state, so older or unimported mail can be pulled in without slowing
+/// down local typing.
+private struct ServerSearchFooter: View {
+    let model: AppModel
+
+    var body: some View {
+        VStack(spacing: 6) {
+            switch model.serverSearch {
+            case .idle:
+                Button { model.searchServer() } label: {
+                    HStack(spacing: 6) {
+                        IconView(.search, size: 13)
+                        Text(model.serverSearchLabel)
+                    }
+                }
+                .buttonStyle(QuietButtonStyle(height: 30, fullWidth: false))
+            case .searching:
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text("Searching server…").font(.caption).foregroundStyle(Theme.muted)
+                }
+                .frame(height: 30)
+            case .done(let added):
+                Text(added > 0 ? "Loaded \(added) more from server" : "No more matches on server")
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .frame(height: 24)
+            case .failed(let message):
+                Text(message)
+                    .font(.caption)
+                    .foregroundStyle(Theme.muted)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                Button("Try again") { model.searchServer() }
+                    .buttonStyle(QuietButtonStyle(height: 28, fullWidth: false))
+            }
+        }
+        .frame(maxWidth: .infinity)
     }
 }

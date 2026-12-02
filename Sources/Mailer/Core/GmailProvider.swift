@@ -361,6 +361,23 @@ struct GmailProvider: MailProvider {
         await events.storeChanged()
     }
 
+    /// Searches Gmail directly for older or unimported mail matching `query`,
+    /// downloads any messages not yet on this Mac, and saves them locally.
+    func searchRemote(_ query: SearchQuery, limit: Int) async throws -> Int {
+        let q = query.gmailQuery()
+        guard !q.isEmpty else { return 0 }
+        let page = try await api.list(query: q, pageToken: nil, max: min(limit, 100))
+        let ids = (page.messages ?? []).map(\.id)
+        guard !ids.isEmpty else { return 0 }
+        let alreadyHere = store.localIDs(account: account, remoteIDs: ids)
+        let missing = Array(ids.filter { alreadyHere[$0] == nil }.prefix(limit))
+        guard !missing.isEmpty else { return 0 }
+        let fetched = try await fetch(missing)
+        let saved = store.ingest(fetched)
+        if !saved.isEmpty { await events.storeChanged() }
+        return saved.count
+    }
+
     // MARK: Changes, sending, attachments
 
     func normalised(_ state: MailState, to: [String]) -> MailState {

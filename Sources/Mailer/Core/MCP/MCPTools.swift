@@ -163,14 +163,14 @@ struct MCPService: Sendable {
         ),
         MCPToolDefinition(
             name: "search_threads",
-            description: "Full-text search across local mail (subject, sender, and body). Fast and offline.",
+            description: "Full-text and structured search across local mail (subject, sender, recipients, attachments, and body). Supports extensions (.pdf, .aar), filename:, ext:, has:attachment, from:, to:, subject:, in:, is:, and date filters. Fast and offline.",
             inputSchema: .object([
                 "type": .string("object"),
                 "required": .array([.string("query")]),
                 "properties": .object([
                     "query": .object([
                         "type": .string("string"),
-                        "description": .string("Search terms (prefix-matched across subject, sender, and body).")
+                        "description": .string("Search query (terms, quoted phrases, extensions like .aar/.pdf, or operators like from:, to:, filename:, has:attachment).")
                     ]),
                     "account": .object([
                         "type": .string("string"),

@@ -54,14 +54,24 @@ final class AppModel {
 
     // MARK: State
 
+    enum ServerSearchState: Equatable {
+        case idle
+        case searching
+        case done(added: Int)
+        case failed(String)
+    }
+
     var accounts: [Account] = []
     /// nil = every account together.
-    var accountFilter: String? { didSet { reload() } }
+    var accountFilter: String? { didSet { resetServerSearch(); reload() } }
     var mailbox: Mailbox = .inbox { didSet { selecting = false; reload() } }
     /// A bucket opened from the Inbox ("Notifications"), or the Pinned stack.
-    var searchText = "" { didSet { reload() } }
+    var searchText = "" { didSet { resetServerSearch(); reload() } }
     var unreadOnly = false { didSet { reload() } }
-    var searching = false
+    var attachmentsOnly = false { didSet { reload() } }
+    private(set) var serverSearch: ServerSearchState = .idle
+    var searching: Bool { serverSearch == .searching }
+    private var serverSearchTask: Task<Void, Never>?
 
     private(set) var items: [ListItem] = []
     private(set) var counts: [Mailbox: Int] = [:]
@@ -388,7 +398,9 @@ final class AppModel {
 
         let query = searchText.trimmingCharacters(in: .whitespaces)
         if !query.isEmpty {
-            items = threads(store.search(query, account: account)).map { .thread($0.0, count: $0.1, unread: $0.2) }
+            let parsed = SearchQuery.parse(query)
+            let hits = store.search(query, account: account, unreadOnly: unreadOnly, attachmentsOnly: attachmentsOnly)
+            items = threads(hits, search: parsed).map { .thread($0.0, count: $0.1, unread: $0.2) }
             keepSelectionValid()
             return
         }
@@ -398,15 +410,69 @@ final class AppModel {
         // notifications, newsletters, invitations together (owner,
         // 2026-11-12: "I have to look to different areas"; the Spark groups
         // and then rail icons were both tried and dropped).
-        var messages = store.messages(in: mailbox, account: account)
+        var messages = store.messages(in: mailbox, account: account, attachmentsOnly: attachmentsOnly)
         if unreadOnly { messages = messages.filter(\.isUnread) }
         items = withSections(threads(messages))
         keepSelectionValid()
         if selection != nil { thread = currentThread() }
     }
 
+    // MARK: Server search
+
+    private var searchableAccounts: [Account] {
+        accounts.filter { a in
+            (accountFilter == nil || a.email == accountFilter) && !signedOut.contains(a.email)
+        }
+    }
+
+    var canSearchServer: Bool { !isDemo && !searchableAccounts.isEmpty }
+
+    var serverSearchLabel: String {
+        let providers = Set(searchableAccounts.map(\.provider))
+        if providers.count == 1, let only = providers.first {
+            return "Search older mail on \(only.title)"
+        }
+        return "Search older mail on server"
+    }
+
+    private func resetServerSearch() {
+        serverSearchTask?.cancel()
+        serverSearchTask = nil
+        if serverSearch != .idle { serverSearch = .idle }
+    }
+
+    /// Queries the connected mail provider(s) for mail not yet saved on this Mac,
+    /// ingests any matches into the local store, and refreshes the results.
+    func searchServer() {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty, canSearchServer else { return }
+        var parsed = SearchQuery.parse(query)
+        if unreadOnly && parsed.isUnread == nil { parsed.isUnread = true }
+        if attachmentsOnly && parsed.hasAttachment == nil { parsed.hasAttachment = true }
+        guard !parsed.isEmpty else { return }
+
+        let targetEmails = searchableAccounts.map(\.email)
+        serverSearchTask?.cancel()
+        serverSearch = .searching
+        serverSearchTask = Task { [weak self] in
+            do {
+                let added = try await SyncEngine.shared.searchRemote(parsed, accounts: targetEmails, limit: 40)
+                guard !Task.isCancelled, let self,
+                      self.searchText.trimmingCharacters(in: .whitespaces) == query else { return }
+                self.serverSearch = .done(added: added)
+                self.reload()
+            } catch is CancellationError {
+                return
+            } catch {
+                guard !Task.isCancelled, let self,
+                      self.searchText.trimmingCharacters(in: .whitespaces) == query else { return }
+                self.serverSearch = .failed(error.localizedDescription)
+            }
+        }
+    }
+
     /// One entry per conversation, newest first.
-    private func threads(_ messages: [Message]) -> [(Message, Int, Bool)] {
+    private func threads(_ messages: [Message], search: SearchQuery? = nil) -> [(Message, Int, Bool)] {
         var order: [String] = []
         var groups: [String: [Message]] = [:]
         for m in messages {
@@ -416,7 +482,25 @@ final class AppModel {
         }
         return order.compactMap { key in
             // Search returns best match first, so pick the newest by date.
-            guard let list = groups[key], let newest = list.max(by: { $0.date < $1.date }) else { return nil }
+            guard let list = groups[key], var newest = list.max(by: { $0.date < $1.date }) else { return nil }
+            if let search {
+                // Surface matching attachments from any matched message in the thread.
+                var seen: Set<String> = []
+                var combined: [Attachment] = []
+                for m in list {
+                    for a in m.attachments where !a.filename.isEmpty && !a.mimeType.hasPrefix("text/calendar") {
+                        let k = "\(a.filename.lowercased())::\(a.size)"
+                        if seen.insert(k).inserted { combined.append(a) }
+                    }
+                }
+                let matching = combined.filter { search.matchesAttachment($0.filename) }
+                if !matching.isEmpty {
+                    let rest = combined.filter { !search.matchesAttachment($0.filename) }
+                    newest.attachments = matching + rest
+                } else if newest.attachments.isEmpty && !combined.isEmpty {
+                    newest.attachments = combined
+                }
+            }
             return (newest, list.count, list.contains(where: \.isUnread))
         }
     }

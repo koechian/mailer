@@ -35,6 +35,11 @@ protocol MailProvider: Sendable {
     /// Fetches the rest of a conversation the Mac has only part of.
     func completeThread(_ threadID: String) async throws
 
+    /// Searches the provider's server for mail matching `query`, downloads any
+    /// messages not yet on this Mac, and saves them to the local store.
+    /// Returns the number of newly saved messages.
+    func searchRemote(_ query: SearchQuery, limit: Int) async throws -> Int
+
     /// Keeps a live connection that calls `onChange` whenever the provider
     /// reports new activity, until the calling task is cancelled.
     func watch(onChange: @escaping @Sendable () async -> Void) async
@@ -58,6 +63,10 @@ protocol MailProvider: Sendable {
 
     /// An attachment's bytes.
     func attachmentData(_ attachment: Attachment, remoteID: String) async throws -> Data
+}
+
+extension MailProvider {
+    func searchRemote(_ query: SearchQuery, limit: Int) async throws -> Int { 0 }
 }
 
 /// What a provider reports back after saving a draft.

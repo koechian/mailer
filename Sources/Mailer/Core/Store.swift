@@ -4,8 +4,9 @@ import SQLite3
 /// Every message Mailer has seen, on this Mac, in one SQLite file.
 ///
 /// This is where the speed comes from: opening, listing and searching mail
-/// never wait on the network. Search is SQLite's FTS5 over subject, sender
-/// and body.
+/// never wait on the network. Search is SQLite's FTS5 over subject, sender,
+/// recipients, attachments and body, backed by an indexed `message_attachments`
+/// table for exact extension and filename lookup.
 ///
 /// The layout is the same for every provider:
 /// * `messages`: one row per message, keyed by Mailer's own ID, with its
@@ -34,7 +35,7 @@ final class Store: @unchecked Sendable {
         return Store(path: dir.appendingPathComponent(name).path)
     }()
 
-    static let schemaVersion = 3
+    static let schemaVersion = 4
 
     private var db: OpaquePointer?
     private let path: String
@@ -105,8 +106,17 @@ final class Store: @unchecked Sendable {
         message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
         PRIMARY KEY(account, remote_id)) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS message_remote_message ON message_remote(message_id);
+    CREATE TABLE IF NOT EXISTS message_attachments(
+        message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+        filename TEXT NOT NULL,
+        filename_lower TEXT NOT NULL,
+        ext TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        is_inline_link INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS message_attachments_msg ON message_attachments(message_id);
+    CREATE INDEX IF NOT EXISTS message_attachments_ext ON message_attachments(ext);
     CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(
-        subject, sender, body, tokenize = 'unicode61 remove_diacritics 2');
+        subject, sender, recipients, attachments, body, tokenize = 'unicode61 remove_diacritics 2');
     CREATE TABLE IF NOT EXISTS codes(
         message_id TEXT PRIMARY KEY, code TEXT, sender TEXT, account TEXT, date REAL);
     """
@@ -126,7 +136,8 @@ final class Store: @unchecked Sendable {
         let backup = backupPath(from: version)
         if FileManager.default.fileExists(atPath: backup) || run("VACUUM INTO ?", [backup]),
            version >= 2 || migrateFromVersion1(),
-           migrateToVersion3() {
+           version >= 3 || migrateToVersion3(),
+           migrateToVersion4() {
             return
         }
         // A failed migration leaves a database the app cannot read. The copy
@@ -180,6 +191,78 @@ final class Store: @unchecked Sendable {
             return false
         }
         Log.write("store: migrated to version 3")
+        return true
+    }
+
+    /// Version 4 adds recipients and attachment filenames to `message_search`,
+    /// plus an indexed `message_attachments` table (including inline cloud file
+    /// chips like Gmail Drive chips) for fast exact extension and filename search.
+    private func migrateToVersion4() -> Bool {
+        let messageCols = Set(query("PRAGMA table_info(messages)") { $0.text(1) ?? "" })
+        let tables = Set(query("SELECT name FROM sqlite_master WHERE type='table'") { $0.text(0) ?? "" })
+        let canBackfill = messageCols.contains("subject")
+            && messageCols.contains("from_name")
+            && messageCols.contains("from_email")
+            && messageCols.contains("to_list")
+            && messageCols.contains("cc_list")
+            && messageCols.contains("attachments")
+            && tables.contains("message_bodies")
+        guard exec("BEGIN") else { return false }
+        var ok = exec("""
+            DROP TABLE IF EXISTS message_search;
+            CREATE VIRTUAL TABLE message_search USING fts5(
+                subject, sender, recipients, attachments, body, tokenize = 'unicode61 remove_diacritics 2');
+            CREATE TABLE IF NOT EXISTS message_attachments(
+                message_id TEXT NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                filename TEXT NOT NULL,
+                filename_lower TEXT NOT NULL,
+                ext TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                is_inline_link INTEGER NOT NULL DEFAULT 0);
+            CREATE INDEX IF NOT EXISTS message_attachments_msg ON message_attachments(message_id);
+            CREATE INDEX IF NOT EXISTS message_attachments_ext ON message_attachments(ext);
+            DELETE FROM message_attachments;
+            """)
+        if ok && canBackfill {
+            ok = backfillSearchIndex()
+        }
+        ok = ok && exec("PRAGMA user_version = 4")
+        guard ok, exec("COMMIT") else {
+            exec("ROLLBACK")
+            return false
+        }
+        Log.write("store: migrated to version 4")
+        return true
+    }
+
+    private func backfillSearchIndex() -> Bool {
+        let sql = """
+        SELECT m.rowid, m.id, m.subject, m.from_name, m.from_email, m.to_list, m.cc_list,
+               m.attachments, b.text, b.html
+        FROM messages m LEFT JOIN message_bodies b ON b.message_id = m.id
+        """
+        let stmt = prepare(sql, [])
+        defer { sqlite3_finalize(stmt) }
+        guard stmt != nil else { return false }
+        while sqlite3_step(stmt) == SQLITE_ROW {
+            let s = Row(stmt: stmt)
+            let rowid = s.int(0)
+            let id = s.text(1) ?? ""
+            let subject = s.text(2) ?? ""
+            let fromName = s.text(3) ?? ""
+            let fromEmail = s.text(4) ?? ""
+            let to = Self.lines(s.text(5))
+            let cc = Self.lines(s.text(6))
+            let attachments = Self.decodeAttachments(s.text(7))
+            let bodyText = s.text(8) ?? ""
+            let bodyHTML = s.text(9)
+            let files = SearchIndex.files(attachments: attachments, html: bodyHTML)
+            guard writeSearchIndex(rowid: rowid, messageID: id, subject: subject,
+                                   sender: "\(fromName) \(fromEmail)",
+                                   recipients: (to + cc).joined(separator: " "),
+                                   files: files, bodyText: bodyText)
+            else { return false }
+        }
         return true
     }
 
@@ -314,9 +397,29 @@ final class Store: @unchecked Sendable {
               writeTags(m.id, m.state.tags),
               let rowid = query("SELECT rowid FROM messages WHERE id=?", [m.id], { $0.int(0) }).first
         else { return false }
+        let files = SearchIndex.files(attachments: m.attachments, html: m.bodyHTML)
+        return writeSearchIndex(
+            rowid: rowid, messageID: m.id, subject: m.subject,
+            sender: "\(m.fromName) \(m.fromEmail)",
+            recipients: (m.to + m.cc).joined(separator: " "),
+            files: files, bodyText: m.bodyText)
+    }
+
+    @discardableResult
+    private func writeSearchIndex(rowid: Int, messageID: String, subject: String, sender: String,
+                                  recipients: String, files: [SearchIndex.IndexedFile], bodyText: String) -> Bool {
+        guard run("DELETE FROM message_attachments WHERE message_id=?", [messageID]) else { return false }
+        for f in files {
+            guard run("""
+                INSERT INTO message_attachments(message_id, filename, filename_lower, ext, mime_type, is_inline_link)
+                VALUES(?,?,?,?,?,?)
+                """, [messageID, f.filename, f.filenameLower, f.ext, f.mimeType, f.isInlineLink])
+            else { return false }
+        }
+        let attachmentText = SearchIndex.attachmentSearchText(for: files)
         return run("DELETE FROM message_search WHERE rowid=?", [rowid])
-            && run("INSERT INTO message_search(rowid, subject, sender, body) VALUES(?,?,?,?)",
-                   [rowid, m.subject, "\(m.fromName) \(m.fromEmail)", String(m.bodyText.prefix(20_000))])
+            && run("INSERT INTO message_search(rowid, subject, sender, recipients, attachments, body) VALUES(?,?,?,?,?,?)",
+                   [rowid, subject, sender, recipients, attachmentText, String(bodyText.prefix(50_000))])
     }
 
     @discardableResult
@@ -551,11 +654,14 @@ final class Store: @unchecked Sendable {
     }
 
     /// A mailbox, newest first, without bodies.
-    func messages(in mailbox: Mailbox, account: String?, limit: Int = 600) -> [Message] {
+    func messages(in mailbox: Mailbox, account: String?, attachmentsOnly: Bool = false, limit: Int = 600) -> [Message] {
         sync {
             var sql = "SELECT \(Self.summaryColumns) FROM messages WHERE \(mailbox.predicate)"
             var args: [Any?] = []
             if let account { sql += " AND account=?"; args.append(account) }
+            if attachmentsOnly {
+                sql += " AND EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.mime_type NOT LIKE 'text/calendar%')"
+            }
             sql += " ORDER BY date DESC LIMIT \(limit)"
             return query(sql, args, Self.row)
         }
@@ -605,23 +711,269 @@ final class Store: @unchecked Sendable {
         }
     }
 
-    /// Full-text search over mail saved on this Mac — never the server.
-    /// Each word is matched as a prefix, so "inv" finds "invoice".
-    func search(_ text: String, account: String?, limit: Int = 200) -> [Message] {
-        let words = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber && $0 != "@" && $0 != "." })
-            .map { "\"" + $0.replacingOccurrences(of: "\"", with: "") + "\"*" }
-        guard !words.isEmpty else { return [] }
+    /// Full-text and structured search over mail saved on this Mac — never the server.
+    ///
+    /// Searches subject, sender, recipients, attachment filenames (including inline
+    /// cloud file chips like Google Drive links) and body. Leading-dot queries like
+    /// `.aar` or `.pdf` target file extensions first (via the indexed
+    /// `message_attachments` table) and then literal filename mentions, without
+    /// matching unrelated words like "Aaron".
+    func search(_ text: String, account: String?, unreadOnly: Bool = false, attachmentsOnly: Bool = false, limit: Int = 200) -> [Message] {
+        let parsed = SearchQuery.parse(text)
+        guard !parsed.isEmpty else { return [] }
         return sync {
-            var sql = """
-            SELECT \(Self.summaryColumns)
-            FROM message_search JOIN messages ON messages.rowid = message_search.rowid
-            WHERE message_search MATCH ? AND messages.in_trash = 0 AND messages.in_spam = 0
-            """
-            var args: [Any?] = [words.joined(separator: " ")]
-            if let account { sql += " AND messages.account=?"; args.append(account) }
-            sql += " ORDER BY bm25(message_search, 6.0, 3.0, 1.0) + (julianday('now') - julianday(messages.date, 'unixepoch')) / 365.0 LIMIT \(limit)"
-            return query(sql, args, Self.row)
+            let positiveExts = parsed.extensions.filter { !$0.negated }
+            let primary = runSearch(parsed, account: account, unreadOnly: unreadOnly,
+                                    attachmentsOnly: attachmentsOnly, extensionMode: .attachments, limit: limit)
+            guard !positiveExts.isEmpty,
+                  primary.count < limit,
+                  positiveExts.allSatisfy({ !$0.strictAttachmentOnly && $0.ext.count >= 2 }) else {
+                return primary
+            }
+            let seen = Set(primary.map(\.id))
+            let fallback = runSearch(parsed, account: account, unreadOnly: unreadOnly,
+                                     attachmentsOnly: attachmentsOnly, extensionMode: .literalBody,
+                                     limit: max(limit, 200))
+                .filter { !seen.contains($0.id) }
+            if fallback.isEmpty { return primary }
+            return Array((primary + fallback).prefix(limit))
         }
+    }
+
+    private enum ExtensionSearchMode {
+        /// Match extensions against `message_attachments` (MIME + inline cloud chips).
+        case attachments
+        /// Match extensions against exact FTS token + verified literal `.ext` in subject/body.
+        case literalBody
+    }
+
+    private func runSearch(_ parsed: SearchQuery, account: String?, unreadOnly: Bool,
+                           attachmentsOnly: Bool, extensionMode: ExtensionSearchMode, limit: Int) -> [Message] {
+        var ftsClauses: [String] = []
+        var whereClauses: [String] = []
+        var args: [Any?] = []
+        var orderExprs: [String] = []
+        var orderArgs: [Any?] = []
+
+        // Positive plain FTS terms (non-filename-substring) and column terms.
+        var filenameOrTextTerms: [SearchQuery.Term] = []
+        for t in parsed.terms {
+            if t.negated {
+                if let expr = Self.ftsExpression(t.text, prefix: !t.isPhrase) {
+                    whereClauses.append("messages.rowid NOT IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)")
+                    args.append(expr)
+                }
+            } else if t.matchesAttachmentSubstring {
+                filenameOrTextTerms.append(t)
+            } else if let expr = Self.ftsExpression(t.text, prefix: !t.isPhrase) {
+                ftsClauses.append(expr)
+            }
+        }
+        for ct in parsed.columnTerms {
+            guard let expr = Self.ftsExpression(ct.text, prefix: !ct.isPhrase) else { continue }
+            let scoped = "\(ct.column.rawValue):\(expr)"
+            if ct.negated {
+                whereClauses.append("messages.rowid NOT IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)")
+                args.append(scoped)
+            } else {
+                ftsClauses.append(scoped)
+            }
+        }
+
+        // Extension filters.
+        let positiveExts = parsed.extensions.filter { !$0.negated }
+        let negatedExts = parsed.extensions.filter { $0.negated }
+
+        for ef in negatedExts {
+            let (cond, cArgs) = Self.attachmentExtensionSQL(ef)
+            whereClauses.append("NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND \(cond))")
+            args.append(contentsOf: cArgs)
+        }
+
+        switch extensionMode {
+        case .attachments:
+            for ef in positiveExts {
+                let (cond, cArgs) = Self.attachmentExtensionSQL(ef)
+                whereClauses.append("EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND \(cond))")
+                args.append(contentsOf: cArgs)
+            }
+            if !positiveExts.isEmpty {
+                var exactParts: [String] = []
+                for ef in positiveExts {
+                    let (cond, cArgs) = Self.attachmentExactExtensionSQL(ef)
+                    exactParts.append("EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND \(cond))")
+                    orderArgs.append(contentsOf: cArgs)
+                }
+                orderExprs.append("CASE WHEN \(exactParts.joined(separator: " AND ")) THEN 0 ELSE 1 END ASC")
+            }
+        case .literalBody:
+            for ef in positiveExts {
+                // Exact token match (no `*` prefix) so `.aar` never pulls in `Aaron`.
+                if let exactToken = Self.ftsExpression(ef.ext, prefix: false) {
+                    ftsClauses.append(exactToken)
+                }
+            }
+        }
+
+        // Filename-like terms (`invoice.pdf`, `2026.pdf`, `figma.com`): match either FTS5 or attachment substring.
+        for t in filenameOrTextTerms {
+            let like = "%\(Self.escapeLike(t.text.lowercased()))%"
+            if let expr = Self.ftsExpression(t.text, prefix: true) {
+                whereClauses.append("""
+                    (messages.rowid IN (SELECT rowid FROM message_search WHERE message_search MATCH ?)
+                     OR EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.filename_lower LIKE ? ESCAPE '\\'))
+                    """)
+                args.append(expr)
+                args.append(like)
+            } else {
+                whereClauses.append("EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.filename_lower LIKE ? ESCAPE '\\')")
+                args.append(like)
+            }
+            orderExprs.append("CASE WHEN EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.filename_lower LIKE ? ESCAPE '\\') THEN 0 ELSE 1 END ASC")
+            orderArgs.append(like)
+        }
+
+        // Explicit `filename:` filters.
+        for ff in parsed.filenames {
+            let like = "%\(Self.escapeLike(ff.pattern))%"
+            let clause: String
+            var fArgs: [Any?] = [like]
+            if let ext = SearchQuery.normalizeExtension(ff.pattern), !ext.contains("."), let next = Self.nextPrefix(ext) {
+                let exacts = SearchQuery.exactAndAliasExtensions(for: ext)
+                let placeholders = exacts.map { _ in "?" }.joined(separator: ",")
+                clause = "(ma.filename_lower LIKE ? ESCAPE '\\' OR ma.ext IN (\(placeholders)) OR (ma.ext >= ? AND ma.ext < ?))"
+                fArgs.append(contentsOf: exacts)
+                fArgs.append(ext)
+                fArgs.append(next)
+            } else {
+                clause = "ma.filename_lower LIKE ? ESCAPE '\\'"
+            }
+            let prefix = ff.negated ? "NOT EXISTS" : "EXISTS"
+            whereClauses.append("\(prefix) (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND \(clause))")
+            args.append(contentsOf: fArgs)
+        }
+
+        // `has:attachment` / UI attachmentsOnly toggle / `has:drive`.
+        let requireAttachment = attachmentsOnly || parsed.hasAttachment == true
+        if requireAttachment {
+            whereClauses.append("EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.mime_type NOT LIKE 'text/calendar%')")
+        } else if parsed.hasAttachment == false {
+            whereClauses.append("NOT EXISTS (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.mime_type NOT LIKE 'text/calendar%')")
+        }
+        if let hasLink = parsed.hasInlineLink {
+            let prefix = hasLink ? "EXISTS" : "NOT EXISTS"
+            whereClauses.append("\(prefix) (SELECT 1 FROM message_attachments ma WHERE ma.message_id = messages.id AND ma.is_inline_link = 1)")
+        }
+
+        // Mailbox scope & trash/spam rules.
+        if let scope = parsed.scope {
+            if let mailbox = scope.mailbox {
+                whereClauses.append("(\(mailbox.predicate))")
+            }
+        } else {
+            whereClauses.append("messages.in_trash = 0 AND messages.in_spam = 0")
+        }
+
+        if let account { whereClauses.append("messages.account=?"); args.append(account) }
+        if unreadOnly || parsed.isUnread == true { whereClauses.append("messages.is_unread = 1") }
+        else if parsed.isUnread == false { whereClauses.append("messages.is_unread = 0") }
+        if parsed.isFlagged == true { whereClauses.append("messages.is_flagged = 1") }
+        else if parsed.isFlagged == false { whereClauses.append("messages.is_flagged = 0") }
+        if let after = parsed.after { whereClauses.append("messages.date >= ?"); args.append(after.timeIntervalSince1970) }
+        if let before = parsed.before { whereClauses.append("messages.date < ?"); args.append(before.timeIntervalSince1970) }
+
+        let useFTS = !ftsClauses.isEmpty
+        var sql: String
+        var finalArgs: [Any?] = []
+
+        switch extensionMode {
+        case .attachments:
+            if useFTS {
+                sql = "SELECT \(Self.summaryColumns) FROM message_search JOIN messages ON messages.rowid = message_search.rowid WHERE message_search MATCH ?"
+                finalArgs.append(ftsClauses.joined(separator: " "))
+                if !whereClauses.isEmpty { sql += " AND " + whereClauses.joined(separator: " AND ") }
+                finalArgs.append(contentsOf: args)
+                // Weights: subject=6, sender=3, recipients=3, attachments=8, body=1.
+                orderExprs.append("bm25(message_search, 6.0, 3.0, 3.0, 8.0, 1.0) + (julianday('now') - julianday(messages.date, 'unixepoch')) / 365.0 ASC")
+            } else {
+                guard !whereClauses.isEmpty else { return [] }
+                sql = "SELECT \(Self.summaryColumns) FROM messages WHERE " + whereClauses.joined(separator: " AND ")
+                finalArgs.append(contentsOf: args)
+                orderExprs.append("messages.date DESC")
+            }
+            sql += " ORDER BY " + orderExprs.joined(separator: ", ") + " LIMIT \(limit)"
+            finalArgs.append(contentsOf: orderArgs)
+            return query(sql, finalArgs, Self.row)
+
+        case .literalBody:
+            guard useFTS else { return [] }
+            sql = "SELECT \(Self.withBody) JOIN message_search ON message_search.rowid = messages.rowid WHERE message_search MATCH ?"
+            finalArgs.append(ftsClauses.joined(separator: " "))
+            if !whereClauses.isEmpty { sql += " AND " + whereClauses.joined(separator: " AND ") }
+            finalArgs.append(contentsOf: args)
+            orderExprs.append("bm25(message_search, 6.0, 3.0, 3.0, 8.0, 1.0) + (julianday('now') - julianday(messages.date, 'unixepoch')) / 365.0 ASC")
+            sql += " ORDER BY " + orderExprs.joined(separator: ", ") + " LIMIT \(limit)"
+            finalArgs.append(contentsOf: orderArgs)
+            let candidates = query(sql, finalArgs, Self.row)
+            return candidates.compactMap { m in
+                let allMatch = positiveExts.allSatisfy { ef in
+                    SearchIndex.containsLiteralExtension(ef.ext, in: m.subject)
+                        || SearchIndex.containsLiteralExtension(ef.ext, in: m.bodyText)
+                        || m.attachments.contains { SearchQuery(raw: "", extensions: [ef]).matchesAttachment($0.filename) }
+                }
+                guard allMatch else { return nil }
+                var summary = m
+                summary.bodyText = ""
+                summary.bodyHTML = nil
+                return summary
+            }
+        }
+    }
+
+    /// Splits a term into FTS5-safe tokens wrapped as a quoted phrase (with optional `*` prefix).
+    private static func ftsExpression(_ text: String, prefix: Bool) -> String? {
+        let pieces = text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        guard !pieces.isEmpty else { return nil }
+        let phrase = pieces.joined(separator: " ").replacingOccurrences(of: "\"", with: "")
+        return prefix ? "\"\(phrase)\"*" : "\"\(phrase)\""
+    }
+
+    private static func attachmentExactExtensionSQL(_ ef: SearchQuery.ExtensionFilter) -> (String, [Any?]) {
+        if ef.isCompound {
+            return ("ma.filename_lower LIKE ? ESCAPE '\\'", ["%.\(escapeLike(ef.ext))"])
+        }
+        let exacts = SearchQuery.exactAndAliasExtensions(for: ef.ext)
+        let placeholders = exacts.map { _ in "?" }.joined(separator: ",")
+        return ("ma.ext IN (\(placeholders))", exacts)
+    }
+
+    private static func attachmentExtensionSQL(_ ef: SearchQuery.ExtensionFilter) -> (String, [Any?]) {
+        if ef.isCompound {
+            return ("ma.filename_lower LIKE ? ESCAPE '\\'", ["%.\(escapeLike(ef.ext))"])
+        }
+        let exacts = SearchQuery.exactAndAliasExtensions(for: ef.ext)
+        let placeholders = exacts.map { _ in "?" }.joined(separator: ",")
+        if let next = nextPrefix(ef.ext) {
+            var args: [Any?] = exacts
+            args.append(ef.ext)
+            args.append(next)
+            return ("(ma.ext IN (\(placeholders)) OR (ma.ext >= ? AND ma.ext < ?))", args)
+        }
+        return ("ma.ext IN (\(placeholders))", exacts)
+    }
+
+    /// Next lexicographic ASCII string for a B-tree prefix range (`ext >= ? AND ext < ?`).
+    private static func nextPrefix(_ s: String) -> String? {
+        var scalars = Array(s.unicodeScalars)
+        guard let last = scalars.popLast(), let incremented = UnicodeScalar(last.value + 1) else { return nil }
+        scalars.append(incremented)
+        return String(String.UnicodeScalarView(scalars))
+    }
+
+    private static func escapeLike(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "%", with: "\\%")
+            .replacingOccurrences(of: "_", with: "\\_")
     }
 
     // MARK: Codes

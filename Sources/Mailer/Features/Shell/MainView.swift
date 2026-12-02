@@ -121,8 +121,15 @@ struct HeaderBar: View {
                 .textFieldStyle(.plain)
                 .font(.callout)
                 .focused($searchFocused)
-                .onSubmit { searchFocused = false }
-            if !model.searchText.isEmpty {
+                .onSubmit {
+                    searchFocused = false
+                    if !model.searchText.trimmingCharacters(in: .whitespaces).isEmpty, model.canSearchServer {
+                        model.searchServer()
+                    }
+                }
+            if model.searching {
+                ProgressView().controlSize(.mini)
+            } else if !model.searchText.isEmpty {
                 Button { model.searchText = "" } label: { IconView(.close, size: 13).foregroundStyle(Theme.muted) }
                     .buttonStyle(.plain).help("Clear search")
             } else {
@@ -134,6 +141,7 @@ struct HeaderBar: View {
         .background(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous).fill(Theme.fill))
         .overlay(RoundedRectangle(cornerRadius: Theme.Radius.control, style: .continuous)
             .strokeBorder(searchFocused ? Theme.accent.opacity(0.6) : .clear, lineWidth: 1.5))
+        .help("Search mail, attachments (.pdf, .aar), from:, to:, has:attachment — press Return to also check server")
         .onReceive(NotificationCenter.default.publisher(for: .mailerFocusSearch)) { _ in searchFocused = true }
         // With the rail's logo gone the search field was the first thing
         // that could take focus, so the window opened typing into it and

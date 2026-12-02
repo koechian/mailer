@@ -354,6 +354,20 @@ struct MicrosoftProvider: MailProvider {
         if !saved.isEmpty { await events.storeChanged() }
     }
 
+    func searchRemote(_ query: SearchQuery, limit: Int) async throws -> Int {
+        let q = query.graphQuery()
+        guard !q.isEmpty,
+              let account = store.accounts().first(where: { $0.email == self.account }) else { return 0 }
+        let state = MicrosoftSyncState.decode(account.syncState)
+        let listed = try await api.search(query: q, top: limit).value
+        let known = store.localIDs(account: self.account, remoteIDs: listed.map(\.id))
+        let missing = Array(listed.filter { known[$0.id] == nil }.prefix(limit))
+        guard !missing.isEmpty else { return 0 }
+        let saved = try await download(missing, state: state, fallbackRole: .archive)
+        if !saved.isEmpty { await events.storeChanged() }
+        return saved.count
+    }
+
     // MARK: Changes
 
     /// One folder per message, as with IMAP.

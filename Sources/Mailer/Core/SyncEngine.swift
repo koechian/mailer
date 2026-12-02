@@ -125,4 +125,26 @@ actor SyncEngine {
         do { try await provider(email).completeThread(threadID) }
         catch { Log.warning("completing a thread for \(email) failed — \(error.localizedDescription)") }
     }
+
+    /// Searches connected provider(s) on the server for older or unimported mail
+    /// matching `query`, saving any new matches into the local store.
+    func searchRemote(_ query: SearchQuery, accounts: [String], limit: Int = 40) async throws -> Int {
+        var added = 0
+        var lastError: Error?
+        for email in accounts {
+            let provider = provider(email)
+            if await isPaused(provider) { continue }
+            do {
+                added += try await provider.searchRemote(query, limit: limit)
+            } catch let error as ProviderError {
+                pause(email, error)
+                lastError = error
+            } catch {
+                Log.warning("remote search for \(email) failed — \(error.localizedDescription)")
+                lastError = error
+            }
+        }
+        if added == 0, let lastError { throw lastError }
+        return added
+    }
 }

@@ -67,13 +67,14 @@ enum MessageParser {
         let subject = headers["subject"].map(decodeEncodedWords) ?? ""
         let category = classify(labels: labels, headers: headers, subject: subject,
                                 hasCalendar: attachments.contains { $0.mimeType.hasPrefix("text/calendar") || $0.filename.hasSuffix(".ics") })
+        let plain = text.flatMap { $0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : $0 }
         return Message(
             id: "", account: account, threadID: threadID, date: date,
             fromName: decodeEncodedWords(fromName), fromEmail: fromEmail.lowercased(),
             to: addressList(headers["to"]), cc: addressList(headers["cc"]),
             replyTo: headers["reply-to"].map { splitAddress($0).1 },
             subject: subject, snippet: snippet,
-            bodyText: text ?? html.map(htmlToText) ?? "", bodyHTML: html,
+            bodyText: plain ?? html.map(htmlToText) ?? "", bodyHTML: html,
             state: state, attachments: attachments,
             category: category, verified: dmarcPassed(headers["authentication-results"], from: fromEmail),
             messageIDHeader: headers["message-id"], references: headers["references"],

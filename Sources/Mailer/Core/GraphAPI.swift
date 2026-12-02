@@ -100,6 +100,19 @@ struct GraphAPI: Sendable {
         return try await get("me/messages", ["$select": Self.summaryFields, "$filter": "conversationId eq '\(escaped)'", "$top": "100"])
     }
 
+    /// Server-side KQL search across the mailbox.
+    func search(query: String, top: Int = 40) async throws -> Page<MessageSummary> {
+        let escaped = query.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        var request = URLRequest(url: url("me/messages", [
+            "$select": Self.summaryFields,
+            "$search": "\"\(escaped)\"",
+            "$top": "\(min(top, 100))"
+        ]))
+        request.timeoutInterval = 30
+        request.setValue("eventual", forHTTPHeaderField: "ConsistencyLevel")
+        return try await perform(request)
+    }
+
     func summary(_ id: String) async throws -> MessageSummary {
         try await get("me/messages/\(id)", ["$select": Self.summaryFields])
     }

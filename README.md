@@ -83,10 +83,14 @@ Where Mailer is going, roughly in order:
    retrieval (`get_attachment`), and assistant triage actions.
 4. **Images inside Mailer.** Attachments and images previewed in the app instead of in
    Preview.
-5. **Speed, measured.** Every change to a hot path is timed before and after (see
+5. **Markdown in the composer.** Write or paste Markdown and send it rendered: a
+   Markdown-to-HTML renderer emitting `multipart/alternative` (`text/plain` + `text/html`) in
+   `Draft.mime()`, with a Compose toggle and preview so recipients (and Sent mail) see
+   formatted HTML instead of raw Markdown.
+6. **Speed, measured.** Every change to a hot path is timed before and after (see
    [Measuring performance](#measuring-performance)). Next: keeping a web view ready, so the
    first email after launch opens as fast as the rest.
-6. **Its own identity.** Mailer still uses Postline's app ID and data folders, so existing
+7. **Its own identity.** Mailer still uses Postline's app ID and data folders, so existing
    sign-ins and mail carried over; moving to its own needs a one-time move of both.
 
 ## Install

@@ -1041,6 +1041,42 @@ final class AppModel {
         return ThreadExport(thread: thread, me: me)
     }
 
+    var currentThreadID: String? {
+        if let id = composing?.threadID, !id.isEmpty { return id }
+        if let id = thread.last?.threadID, !id.isEmpty { return id }
+        return nil
+    }
+
+    var currentMessageID: String? {
+        if let id = composing?.savedMessageID, !id.isEmpty { return id }
+        if let id = thread.last?.id, !id.isEmpty { return id }
+        return nil
+    }
+
+    func copyThreadID(_ threadID: String) {
+        guard !threadID.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(threadID, forType: .string)
+        toast = Toast(text: "Copied thread ID")
+    }
+
+    func copyMessageID(_ messageID: String) {
+        guard !messageID.isEmpty else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(messageID, forType: .string)
+        toast = Toast(text: "Copied message ID")
+    }
+
+    func copyCurrentThreadID() {
+        guard let id = currentThreadID else { return }
+        copyThreadID(id)
+    }
+
+    func copyCurrentMessageID() {
+        guard let id = currentMessageID else { return }
+        copyMessageID(id)
+    }
+
     // MARK: Local MCP server
 
     func syncMCPServer() {

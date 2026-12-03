@@ -97,7 +97,7 @@ struct MCPService: Sendable {
                     "version": .string(backend.serverVersion)
                 ]),
                 "instructions": .string(
-                    "Local Mailer MCP server. Read threads in AI-safe Markdown (hidden text and quoted replies stripped) and draft replies in Mailer's Drafts folder. Never sends mail automatically."
+                    "Local Mailer MCP server. Read threads in AI-safe Markdown (hidden text and quoted replies stripped) and draft replies in Mailer's Drafts folder. Both get_thread and draft_reply accept either a thread_id or a message_id (from Mailer's Copy Thread ID / Copy Message ID, a provider ID, or an RFC 5322 Message-ID header) and resolve the full thread context. Never sends mail automatically."
                 )
             ]))
 
@@ -186,18 +186,21 @@ struct MCPService: Sendable {
         ),
         MCPToolDefinition(
             name: "get_thread",
-            description: "Read an entire email thread in clean, AI-safe Markdown (each message once, oldest first, with hidden text, quoted replies, signatures and tracking parameters removed).",
+            description: "Read an entire email thread in clean, AI-safe Markdown (each message once, oldest first, with hidden text, quoted replies, signatures and tracking parameters removed). Accepts either a thread_id or a message_id (Mailer message ID, provider message ID, or RFC 5322 Message-ID header) and returns the full conversation for context.",
             inputSchema: .object([
                 "type": .string("object"),
-                "required": .array([.string("thread_id")]),
                 "properties": .object([
                     "thread_id": .object([
                         "type": .string("string"),
-                        "description": .string("The thread ID from list_threads, search_threads, or an Export for AI Markdown file.")
+                        "description": .string("The thread ID from Mailer (Copy Thread ID), list_threads, search_threads, or Export for AI. Also resolves automatically if a message ID is passed here.")
+                    ]),
+                    "message_id": .object([
+                        "type": .string("string"),
+                        "description": .string("A message ID from Mailer (Copy Message ID), a provider message ID, or an RFC 5322 Message-ID header. Resolves to that message's full thread and marks which message matched.")
                     ]),
                     "account": .object([
                         "type": .string("string"),
-                        "description": .string("Optional account email or label. Required only if the same thread_id exists in multiple accounts.")
+                        "description": .string("Optional account email or label. Required only if the same thread_id or message_id exists in multiple accounts.")
                     ]),
                     "include_addresses": .object([
                         "type": .string("boolean"),
@@ -217,14 +220,18 @@ struct MCPService: Sendable {
         ),
         MCPToolDefinition(
             name: "draft_reply",
-            description: "Save a properly threaded reply draft to an existing email thread in the account's Drafts folder (never sends automatically). Mailer notifies the user to review and send.",
+            description: "Save a properly threaded reply draft to an existing email thread in the account's Drafts folder (never sends automatically). Accepts either thread_id or message_id. Mailer notifies the user to review and send.",
             inputSchema: .object([
                 "type": .string("object"),
-                "required": .array([.string("thread_id"), .string("body")]),
+                "required": .array([.string("body")]),
                 "properties": .object([
                     "thread_id": .object([
                         "type": .string("string"),
-                        "description": .string("The thread ID to reply to.")
+                        "description": .string("The thread ID to reply to (also resolves if a message ID is passed). Provide thread_id or message_id.")
+                    ]),
+                    "message_id": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional message ID to reply to (Mailer message ID, provider ID, or RFC 5322 Message-ID header). Resolves its thread and targets that message when from another sender.")
                     ]),
                     "body": .object([
                         "type": .string("string"),
@@ -426,41 +433,76 @@ struct MCPService: Sendable {
     }
 
     private func getThread(_ args: JSONValue) async -> MCPToolResult {
-        guard let threadID = args["thread_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !threadID.isEmpty else {
-            return .error("Missing required parameter 'thread_id'.")
-        }
         let policy = await backend.policy()
-        let account: Account
-        switch await resolveAccountForThread(threadID: threadID, requestedAccount: args["account"]?.stringValue, policy: policy) {
-        case .success(let acc): account = acc
+        let resolved: ResolvedThread
+        switch await resolveThreadTarget(
+            threadID: args["thread_id"]?.stringValue,
+            messageID: args["message_id"]?.stringValue,
+            requestedAccount: args["account"]?.stringValue,
+            policy: policy
+        ) {
+        case .success(let target): resolved = target
         case .failure(let err): return .error(err.message)
         }
+
+        let threadID = resolved.threadID
+        let account = resolved.account
 
         if args["complete_thread"]?.boolValue == true {
             await backend.completeThread(threadID, account.email)
         }
 
         let messages = backend.store.thread(threadID, account: account.email)
-        guard !messages.isEmpty else {
+        let existingDrafts = backend.store.drafts(forThread: threadID, account: account.email)
+        let renderMessages: [Message]
+        let isDraftOnly: Bool
+        if !messages.isEmpty {
+            renderMessages = messages
+            isDraftOnly = false
+        } else if !existingDrafts.isEmpty {
+            renderMessages = existingDrafts.compactMap { backend.store.message($0.id) }.sorted { $0.date < $1.date }
+            isDraftOnly = true
+        } else {
             return .error("No messages found for thread '\(threadID)' in \(account.email).")
         }
 
         let accounts = backend.store.accounts()
         let me = Set(accounts.flatMap { [$0.email] + $0.sendAs.map(\.email) }.map { $0.lowercased() })
-        var exporter = ThreadExport(thread: messages, me: me)
+        var exporter = ThreadExport(thread: renderMessages, me: me)
         exporter.options.includeImages = false
         exporter.options.includeAddresses = args["include_addresses"]?.boolValue ?? false
         exporter.options.keepSignatures = args["keep_signatures"]?.boolValue ?? false
+        exporter.options.includeMessageIDs = true
 
         let markdown = exporter.markdown(includedImages: [])
-        let existingDrafts = backend.store.drafts(forThread: threadID, account: account.email)
 
-        var headerLines = [
-            "<!-- mailer-thread account=\"\(account.email)\" thread_id=\"\(threadID)\" messages=\"\(messages.count)\" -->"
+        var commentAttrs = [
+            "account=\"\(account.email)\"",
+            "thread_id=\"\(threadID)\"",
+            "messages=\"\(renderMessages.count)\""
         ]
+        var callouts: [String] = []
+        if let matched = resolved.matchedMessage {
+            commentAttrs.append("matched_message_id=\"\(matched.id)\"")
+            if let index = renderMessages.firstIndex(where: { $0.id == matched.id }) {
+                let number = index + 1
+                commentAttrs.append("matched_message_number=\"\(number)\"")
+                callouts.append("> Resolved from message `\(matched.id)` (message #\(number) of \(renderMessages.count) in this thread)")
+            } else if matched.state.roles.contains(.drafts) {
+                callouts.append("> Resolved from draft `\(matched.id)` on this thread")
+            } else {
+                callouts.append("> Resolved from message `\(matched.id)`")
+            }
+        }
         if !existingDrafts.isEmpty {
             let ids = existingDrafts.map(\.id).joined(separator: ", ")
-            headerLines.append("> Existing draft(s) on this thread: `\(ids)` (use `update_draft` to revise in place)")
+            let label = isDraftOnly ? "Draft-only thread" : "Existing draft(s) on this thread"
+            callouts.append("> \(label): `\(ids)` (use `update_draft` to revise in place)")
+        }
+
+        var headerLines = ["<!-- mailer-thread \(commentAttrs.joined(separator: " ")) -->"]
+        if !callouts.isEmpty {
+            headerLines.append(contentsOf: callouts)
             headerLines.append("")
         }
         return MCPToolResult(text: headerLines.joined(separator: "\n") + "\n" + markdown)
@@ -473,18 +515,23 @@ struct MCPService: Sendable {
         guard policy.allowDrafts else {
             return .error("Creating drafts via MCP is turned off in Mailer Settings → MCP Server.")
         }
-        guard let threadID = args["thread_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !threadID.isEmpty else {
-            return .error("Missing required parameter 'thread_id'.")
-        }
         guard let body = args["body"]?.stringValue, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .error("Missing required parameter 'body'.")
         }
 
-        let account: Account
-        switch await resolveAccountForThread(threadID: threadID, requestedAccount: args["account"]?.stringValue, policy: policy) {
-        case .success(let acc): account = acc
+        let resolved: ResolvedThread
+        switch await resolveThreadTarget(
+            threadID: args["thread_id"]?.stringValue,
+            messageID: args["message_id"]?.stringValue,
+            requestedAccount: args["account"]?.stringValue,
+            policy: policy
+        ) {
+        case .success(let target): resolved = target
         case .failure(let err): return .error(err.message)
         }
+
+        let threadID = resolved.threadID
+        let account = resolved.account
 
         let messages = backend.store.thread(threadID, account: account.email)
         guard !messages.isEmpty else {
@@ -492,7 +539,14 @@ struct MCPService: Sendable {
         }
 
         let own = Set(([account.email] + account.sendAs.map(\.email)).map { $0.lowercased() })
-        let target = messages.last(where: { !own.contains($0.fromEmail.lowercased()) }) ?? messages.last!
+        let target: Message
+        if let matched = resolved.matchedMessage,
+           let fullMatched = messages.first(where: { $0.id == matched.id }),
+           !own.contains(fullMatched.fromEmail.lowercased()) {
+            target = fullMatched
+        } else {
+            target = messages.last(where: { !own.contains($0.fromEmail.lowercased()) }) ?? messages.last!
+        }
 
         let replyAll = args["reply_all"]?.boolValue ?? false
         let includeQuoted = args["include_quoted"]?.boolValue ?? true
@@ -612,6 +666,26 @@ struct MCPService: Sendable {
 
     private struct LookupError: Error { let message: String }
 
+    private struct ResolvedThread {
+        let threadID: String
+        let account: Account
+        let matchedMessage: Message?
+    }
+
+    private enum LookupOutcome<T> {
+        case found(T)
+        case notFound
+        case failed(LookupError)
+    }
+
+    private static func cleanID(_ raw: String?) -> String? {
+        guard var value = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
+        if value.hasPrefix("`") && value.hasSuffix("`") && value.count >= 2 {
+            value = String(value.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return value.isEmpty ? nil : value
+    }
+
     private func resolveAccount(_ raw: String, policy: MCPPolicy) async -> Account? {
         let needle = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let allowed = backend.store.accounts().filter { policy.allows(account: $0.email) }
@@ -622,26 +696,103 @@ struct MCPService: Sendable {
         return nil
     }
 
-    private func resolveAccountForThread(threadID: String, requestedAccount: String?, policy: MCPPolicy) async -> Result<Account, LookupError> {
+    private func lookupThread(_ threadID: String, scopedAccount: Account?, policy: MCPPolicy) -> LookupOutcome<Account> {
+        let holders = backend.store.accounts(holdingThread: threadID)
+        if let scopedAccount {
+            return holders.contains(scopedAccount.email) ? .found(scopedAccount) : .notFound
+        }
+        let allowedHolders = holders.filter { policy.allows(account: $0) }
+        if allowedHolders.count == 1, let email = allowedHolders.first,
+           let acc = backend.store.accounts().first(where: { $0.email == email }) {
+            return .found(acc)
+        }
+        if allowedHolders.count > 1 {
+            return .failed(LookupError(message: "Thread '\(threadID)' exists in multiple accounts (\(allowedHolders.joined(separator: ", "))). Specify 'account'."))
+        }
+        if !holders.isEmpty {
+            return .failed(LookupError(message: "Access to that thread's account is disabled in Mailer Settings → MCP Server."))
+        }
+        return .notFound
+    }
+
+    private func lookupMessage(_ messageID: String, scopedAccount: Account?, policy: MCPPolicy) -> LookupOutcome<(Message, Account)> {
+        let matches = backend.store.messages(matchingMessageID: messageID, account: scopedAccount?.email)
+        guard !matches.isEmpty else { return .notFound }
+        let allowed = matches.filter { policy.allows(account: $0.account) }
+        guard !allowed.isEmpty else {
+            return .failed(LookupError(message: "Access to that message's account is disabled in Mailer Settings → MCP Server."))
+        }
+        let accounts = Array(Set(allowed.map(\.account))).sorted()
+        if accounts.count > 1 {
+            return .failed(LookupError(message: "Message '\(messageID)' exists in multiple accounts (\(accounts.joined(separator: ", "))). Specify 'account'."))
+        }
+        let chosen = allowed.first(where: { !$0.state.roles.contains(.drafts) }) ?? allowed[0]
+        let account = scopedAccount
+            ?? backend.store.accounts().first(where: { $0.email == chosen.account })
+            ?? Account(email: chosen.account)
+        return .found((chosen, account))
+    }
+
+    private func resolveThreadTarget(threadID rawThreadID: String?, messageID rawMessageID: String?,
+                                     requestedAccount: String?, policy: MCPPolicy) async -> Result<ResolvedThread, LookupError> {
+        let threadID = Self.cleanID(rawThreadID)
+        let messageID = Self.cleanID(rawMessageID)
+        guard threadID != nil || messageID != nil else {
+            return .failure(LookupError(message: "Provide either 'thread_id' or 'message_id'."))
+        }
+
+        let scopedAccount: Account?
         if let requested = requestedAccount?.trimmingCharacters(in: .whitespacesAndNewlines), !requested.isEmpty {
             guard let acc = await resolveAccount(requested, policy: policy) else {
                 return .failure(LookupError(message: "Account '\(requested)' was not found or is disabled for MCP."))
             }
-            return .success(acc)
+            scopedAccount = acc
+        } else {
+            scopedAccount = nil
         }
-        let holders = backend.store.accounts(holdingThread: threadID)
-        let allowedHolders = holders.filter { policy.allows(account: $0) }
-        if allowedHolders.count == 1, let email = allowedHolders.first,
-           let acc = backend.store.accounts().first(where: { $0.email == email }) {
-            return .success(acc)
+
+        if let messageID {
+            switch lookupMessage(messageID, scopedAccount: scopedAccount, policy: policy) {
+            case .found(let (msg, acc)):
+                if let threadID, threadID != msg.threadID {
+                    return .failure(LookupError(message: "Message '\(messageID)' belongs to thread '\(msg.threadID)', not '\(threadID)'."))
+                }
+                return .success(ResolvedThread(threadID: msg.threadID, account: acc, matchedMessage: msg))
+            case .failed(let err):
+                return .failure(err)
+            case .notFound:
+                if threadID != nil {
+                    return .failure(LookupError(message: "Message '\(messageID)' was not found in Mailer's local store."))
+                }
+                // Cross-fallback in case a thread ID was passed in `message_id`.
+                switch lookupThread(messageID, scopedAccount: scopedAccount, policy: policy) {
+                case .found(let acc):
+                    return .success(ResolvedThread(threadID: messageID, account: acc, matchedMessage: nil))
+                case .failed(let err):
+                    return .failure(err)
+                case .notFound:
+                    return .failure(LookupError(message: "No message or thread matching '\(messageID)' was found in Mailer's local store."))
+                }
+            }
         }
-        if allowedHolders.count > 1 {
-            return .failure(LookupError(message: "Thread '\(threadID)' exists in multiple accounts (\(allowedHolders.joined(separator: ", "))). Specify 'account'."))
+
+        let tid = threadID!
+        switch lookupThread(tid, scopedAccount: scopedAccount, policy: policy) {
+        case .found(let acc):
+            return .success(ResolvedThread(threadID: tid, account: acc, matchedMessage: nil))
+        case .failed(let err):
+            return .failure(err)
+        case .notFound:
+            // Cross-fallback in case a message ID was passed in `thread_id`.
+            switch lookupMessage(tid, scopedAccount: scopedAccount, policy: policy) {
+            case .found(let (msg, acc)):
+                return .success(ResolvedThread(threadID: msg.threadID, account: acc, matchedMessage: msg))
+            case .failed(let err):
+                return .failure(err)
+            case .notFound:
+                return .failure(LookupError(message: "No thread or message matching '\(tid)' was found in Mailer's local store."))
+            }
         }
-        if !holders.isEmpty {
-            return .failure(LookupError(message: "Access to that thread's account is disabled in Mailer Settings → MCP Server."))
-        }
-        return .failure(LookupError(message: "Thread '\(threadID)' was not found in Mailer's local store."))
     }
 
     private func resolveSendAs(_ email: String, account: Account) -> SendAs? {
@@ -686,6 +837,7 @@ struct MCPService: Sendable {
         let m = t.newest
         var obj: [String: JSONValue] = [
             "thread_id": .string(m.threadID),
+            "latest_message_id": .string(m.id),
             "account": .string(m.account),
             "subject": .string(m.subject),
             "from": .string(m.fromName.isEmpty ? m.fromEmail : "\(m.fromName) <\(m.fromEmail)>"),

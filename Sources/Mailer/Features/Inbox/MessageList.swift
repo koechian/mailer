@@ -161,6 +161,9 @@ struct MessageList: View {
         Button("Archive") { model.swipeArchive(m) }
         Button("Move to Trash") { model.swipeTrash(m) }
         Divider()
+        Button("Copy Thread ID") { model.copyThreadID(m.threadID) }
+        Button("Copy Message ID") { model.copyMessageID(m.id) }
+        Divider()
         Button("Select") { model.toggleBatch(m) }
     }
 }

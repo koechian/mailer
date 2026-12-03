@@ -20,6 +20,7 @@ struct ThreadExport {
         var includeImages = true
         var includeAddresses = false
         var keepSignatures = false
+        var includeMessageIDs = false
     }
 
     struct Image: Equatable, Sendable {
@@ -104,6 +105,9 @@ struct ThreadExport {
 
     private func section(_ m: Message, number: Int, images: [PlannedImage], included: Set<String>) -> String {
         var lines = ["## \(number). \(person(name: m.fromName, email: m.fromEmail)) — \(format(m.date, "EEE d MMM yyyy, HH:mm"))"]
+        if options.includeMessageIDs, !m.id.isEmpty {
+            lines.append("**Message ID:** `\(m.id)`")
+        }
         lines.append(recipients(of: m))
         lines.append("")
         lines.append(body(of: m))

@@ -103,7 +103,7 @@ struct SettingsView: View {
                     Toggle("Allow AI tools to create and update drafts", isOn: $prefs.mcpAllowDrafts)
                         .font(.callout)
                         .disabled(!prefs.mcpEnabled)
-                    Text("Threads are read in AI-safe Markdown (hidden text and quoted replies stripped). Drafts are saved to Drafts for your review — Mailer never sends mail automatically.")
+                    Text("Threads are read in AI-safe Markdown (hidden text and quoted replies stripped). Copy any thread ID (⇧⌘C) or message ID (⌥⌘C) and hand it to your AI tool to read the whole thread. Drafts are saved to Drafts for your review — Mailer never sends mail automatically.")
                         .font(.caption).foregroundStyle(Theme.muted)
                         .fixedSize(horizontal: false, vertical: true)
                     if model.accounts.count > 1 {

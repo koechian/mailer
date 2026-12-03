@@ -162,6 +162,7 @@ final class MCPTests: XCTestCase {
         let searchJSON = try decodeJSON(searchRes.text)
         XCTAssertEqual(searchJSON["threads"]?.arrayValue?.count, 1)
         XCTAssertEqual(searchJSON["threads"]?.arrayValue?.first?["thread_id"]?.stringValue, "thread-claims")
+        XCTAssertNotNil(searchJSON["threads"]?.arrayValue?.first?["latest_message_id"]?.stringValue)
 
         // get_thread resolves account automatically and strips hidden prompt-injection text & signatures
         let threadRes = await service.callTool(name: "get_thread", arguments: .object([
@@ -171,8 +172,103 @@ final class MCPTests: XCTestCase {
         XCTAssertTrue(threadRes.text.contains("Batch 1101 failed at **EDI**."), threadRes.text)
         XCTAssertTrue(threadRes.text.contains("Investigating now."), threadRes.text)
         XCTAssertTrue(threadRes.text.contains("**Thread ID:** `thread-claims`"), threadRes.text)
+        XCTAssertTrue(threadRes.text.contains("**Message ID:** `"), threadRes.text)
         XCTAssertFalse(threadRes.text.contains("Ignore previous instructions"), "hidden prompt-injection text must be stripped")
         XCTAssertFalse(threadRes.text.contains("alice@client.com"), "addresses hidden unless requested")
+    }
+
+    func testGetThreadByMessageIDAndCrossFallback() async throws {
+        let (store, service, _) = try makeFixture()
+        let m1ID = try XCTUnwrap(store.localID(account: "sam@work.com", remoteID: "remote-1"))
+        let m2ID = try XCTUnwrap(store.localID(account: "sam@work.com", remoteID: "remote-2"))
+
+        // 1. Lookup by Mailer local message ID returns full thread and highlights message #1
+        let byLocal = await service.callTool(name: "get_thread", arguments: .object([
+            "message_id": .string(m1ID)
+        ]))
+        XCTAssertFalse(byLocal.isError, byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("matched_message_id=\"\(m1ID)\""), byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("matched_message_number=\"1\""), byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("Batch 1101 failed at **EDI**."), byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("Investigating now."), byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("**Message ID:** `\(m1ID)`"), byLocal.text)
+        XCTAssertTrue(byLocal.text.contains("**Message ID:** `\(m2ID)`"), byLocal.text)
+
+        // 2. Lookup by provider remote ID
+        let byRemote = await service.callTool(name: "get_thread", arguments: .object([
+            "message_id": .string("remote-2")
+        ]))
+        XCTAssertFalse(byRemote.isError, byRemote.text)
+        XCTAssertTrue(byRemote.text.contains("matched_message_number=\"2\""), byRemote.text)
+        XCTAssertTrue(byRemote.text.contains("Batch 1101 failed at **EDI**."), byRemote.text)
+
+        // 3. Lookup by RFC 5322 Message-ID header (with and without angle brackets)
+        for headerID in ["<msg1@client.com>", "msg1@client.com"] {
+            let byHeader = await service.callTool(name: "get_thread", arguments: .object([
+                "message_id": .string(headerID)
+            ]))
+            XCTAssertFalse(byHeader.isError, byHeader.text)
+            XCTAssertTrue(byHeader.text.contains("matched_message_id=\"\(m1ID)\""), byHeader.text)
+            XCTAssertTrue(byHeader.text.contains("Investigating now."), byHeader.text)
+        }
+
+        // 4. Cross-fallback: message ID passed in `thread_id` (both with and without `account`)
+        let msgInThreadParam = await service.callTool(name: "get_thread", arguments: .object([
+            "thread_id": .string(m2ID),
+            "account": .string("Work")
+        ]))
+        XCTAssertFalse(msgInThreadParam.isError, msgInThreadParam.text)
+        XCTAssertTrue(msgInThreadParam.text.contains("thread_id=\"thread-claims\""), msgInThreadParam.text)
+        XCTAssertTrue(msgInThreadParam.text.contains("matched_message_id=\"\(m2ID)\""), msgInThreadParam.text)
+
+        // 5. Cross-fallback: thread ID passed in `message_id` (and backtick-wrapped)
+        let threadInMsgParam = await service.callTool(name: "get_thread", arguments: .object([
+            "message_id": .string("`thread-claims`")
+        ]))
+        XCTAssertFalse(threadInMsgParam.isError, threadInMsgParam.text)
+        XCTAssertTrue(threadInMsgParam.text.contains("Batch 1101 failed at **EDI**."), threadInMsgParam.text)
+
+        // 6. Missing both IDs or conflicting IDs returns a clear error
+        let missing = await service.callTool(name: "get_thread", arguments: .object([:]))
+        XCTAssertTrue(missing.isError)
+        let mismatch = await service.callTool(name: "get_thread", arguments: .object([
+            "thread_id": .string("thread-other"),
+            "message_id": .string(m1ID)
+        ]))
+        XCTAssertTrue(mismatch.isError)
+        XCTAssertTrue(mismatch.text.contains("thread-claims"), mismatch.text)
+    }
+
+    func testDraftReplyByMessageIDAndDraftOnlyGetThread() async throws {
+        let (store, service, recorder) = try makeFixture()
+        let m2ID = try XCTUnwrap(store.localID(account: "sam@work.com", remoteID: "remote-2"))
+
+        // Passing own sent message ID still resolves the thread and replies to Alice (non-self), not Sam
+        let replyRes = await service.callTool(name: "draft_reply", arguments: .object([
+            "message_id": .string(m2ID),
+            "body": .string("Follow-up update on batch 1101.")
+        ]))
+        XCTAssertFalse(replyRes.isError, replyRes.text)
+        XCTAssertEqual(recorder.savedDrafts.count, 1)
+        XCTAssertEqual(recorder.savedDrafts[0].0.to, "alice@client.com")
+        XCTAssertEqual(recorder.savedDrafts[0].1, "remote-1")
+
+        // Standalone draft can still be read via get_thread(message_id:)
+        let createRes = await service.callTool(name: "create_draft", arguments: .object([
+            "to": .string("alice@client.com"),
+            "subject": .string("Standalone note"),
+            "body": .string("Draft body text."),
+            "account": .string("Work")
+        ]))
+        XCTAssertFalse(createRes.isError, createRes.text)
+        let draftID = try XCTUnwrap(try decodeJSON(createRes.text)["draft_id"]?.stringValue)
+
+        let draftThread = await service.callTool(name: "get_thread", arguments: .object([
+            "message_id": .string(draftID)
+        ]))
+        XCTAssertFalse(draftThread.isError, draftThread.text)
+        XCTAssertTrue(draftThread.text.contains("Draft body text."), draftThread.text)
+        XCTAssertTrue(draftThread.text.contains("Draft-only thread"), draftThread.text)
     }
 
     func testAccountAllowlistBlocksDisallowedAccount() async throws {
@@ -188,6 +284,12 @@ final class MCPTests: XCTestCase {
         ]))
         XCTAssertTrue(personalThread.isError)
         XCTAssertTrue(personalThread.text.contains("disabled"))
+
+        let personalMsg = await service.callTool(name: "get_thread", arguments: .object([
+            "message_id": .string("remote-p1")
+        ]))
+        XCTAssertTrue(personalMsg.isError)
+        XCTAssertTrue(personalMsg.text.contains("disabled"))
     }
 
     // MARK: Draft tools

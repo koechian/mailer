@@ -653,6 +653,51 @@ final class Store: @unchecked Sendable {
         sync { query("SELECT \(Self.withBody) WHERE messages.id=?", [id], Self.row).first }
     }
 
+    /// Finds messages matching a Mailer local message ID, a provider remote ID,
+    /// or an RFC 5322 `Message-ID` header (with or without angle brackets).
+    /// Returns summary rows ordered by account and newest date first.
+    func messages(matchingMessageID identifier: String, account: String? = nil) -> [Message] {
+        let trimmed = identifier.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return [] }
+        return sync {
+            // 1. Mailer's local message ID (primary key).
+            var localSQL = "SELECT \(Self.summaryColumns) FROM messages WHERE messages.id=?"
+            var localArgs: [Any?] = [trimmed]
+            if let account { localSQL += " AND messages.account=?"; localArgs.append(account) }
+            let byLocal = query(localSQL, localArgs, Self.row)
+            if !byLocal.isEmpty { return byLocal }
+
+            // 2. Provider message ID (e.g. Gmail message ID, Graph ID).
+            var remoteSQL = """
+            SELECT \(Self.summaryColumns) FROM messages
+            JOIN message_remote r ON r.message_id = messages.id
+            WHERE r.remote_id=?
+            """
+            var remoteArgs: [Any?] = [trimmed]
+            if let account { remoteSQL += " AND r.account=?"; remoteArgs.append(account) }
+            remoteSQL += " ORDER BY messages.account, messages.date DESC"
+            let byRemote = query(remoteSQL, remoteArgs, Self.row)
+            if !byRemote.isEmpty { return byRemote }
+
+            // 3. RFC 5322 Message-ID header, with or without `< >`.
+            let bare = trimmed.trimmingCharacters(in: CharacterSet(charactersIn: "<>"))
+            guard !bare.isEmpty else { return [] }
+            let bracketed = "<\(bare)>"
+            var headerSQL = "SELECT \(Self.summaryColumns) FROM messages WHERE messages.message_id_header IN (?, ?)"
+            var headerArgs: [Any?] = [bare, bracketed]
+            if let account { headerSQL += " AND messages.account=?"; headerArgs.append(account) }
+            headerSQL += " ORDER BY messages.account, messages.date DESC"
+            let byHeader = query(headerSQL, headerArgs, Self.row)
+            if !byHeader.isEmpty { return byHeader }
+
+            var lowerSQL = "SELECT \(Self.summaryColumns) FROM messages WHERE lower(messages.message_id_header) IN (?, ?)"
+            var lowerArgs: [Any?] = [bare.lowercased(), bracketed.lowercased()]
+            if let account { lowerSQL += " AND messages.account=?"; lowerArgs.append(account) }
+            lowerSQL += " ORDER BY messages.account, messages.date DESC"
+            return query(lowerSQL, lowerArgs, Self.row)
+        }
+    }
+
     /// A mailbox, newest first, without bodies.
     func messages(in mailbox: Mailbox, account: String?, attachmentsOnly: Bool = false, limit: Int = 600) -> [Message] {
         sync {

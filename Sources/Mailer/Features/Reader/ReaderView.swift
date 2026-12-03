@@ -26,7 +26,7 @@ struct ReaderView: View {
                             if m.id == last.id || expanded.contains(m.id) {
                                 MessageBlock(model: model, message: m, isLast: m.id == last.id)
                             } else {
-                                CollapsedMessage(message: m) { expanded.insert(m.id) }
+                                CollapsedMessage(model: model, message: m) { expanded.insert(m.id) }
                             }
                         }
                         if let target = model.replyTarget(in: model.thread), Preferences.shared.suggestReplies {
@@ -69,6 +69,9 @@ struct ActionBar: View {
             IconButton(icon: .markUnread, help: model.thread.contains(where: \.isUnread) ? "Mark as read (U)" : "Mark as unread (U)", bordered: true) { model.toggleUnread() }
             IconButton(icon: .pin, help: model.thread.contains(where: \.isFlagged) ? "Unpin (S)" : "Pin (S)",
                        tint: model.thread.contains(where: \.isFlagged) ? Theme.Hue.amber.fill : Theme.muted, bordered: true) { model.togglePin() }
+            IconButton(icon: .copy, help: "Copy thread ID (⇧⌘C)", bordered: true) {
+                model.copyThreadID(message.threadID)
+            }
             Menu {
                 if !model.thread.contains(where: { $0.state.roles.contains(.spam) }) {
                     Button("Mark as spam") { model.markSpam() }
@@ -83,6 +86,8 @@ struct ActionBar: View {
                 }
                 Button("Export for AI…") { model.exportingThread = true }
                 Divider()
+                Button("Copy thread ID") { model.copyThreadID(message.threadID) }
+                Button("Copy message ID") { model.copyMessageID(message.id) }
                 Button("Copy sender's address") {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(message.fromEmail, forType: .string)
@@ -162,12 +167,24 @@ struct MessageBlock: View {
                     VStack(alignment: .leading, spacing: 2) {
                         ForEach(message.to + message.cc, id: \.self) { Text($0) }
                         Text("Account: \(message.account)")
+                        Text("Thread ID: \(message.threadID)")
+                        Text("Message ID: \(message.id)")
                     }
                     .font(.caption).foregroundStyle(Theme.muted).textSelection(.enabled)
                 }
             }
             Spacer(minLength: 12)
-            Text(When.long(message.date)).font(.caption).foregroundStyle(Theme.muted)
+            HStack(spacing: 4) {
+                Text(When.long(message.date)).font(.caption).foregroundStyle(Theme.muted)
+                IconButton(icon: .copy, help: "Copy message ID", size: 14) {
+                    model.copyMessageID(message.id)
+                }
+            }
+            .padding(.top, -6)
+        }
+        .contextMenu {
+            Button("Copy message ID") { model.copyMessageID(message.id) }
+            Button("Copy thread ID") { model.copyThreadID(message.threadID) }
         }
     }
 
@@ -334,6 +351,7 @@ struct FileBadge: View {
 }
 
 struct CollapsedMessage: View {
+    let model: AppModel
     let message: Message
     let expand: () -> Void
     @State private var hovering = false
@@ -355,6 +373,10 @@ struct CollapsedMessage: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .contextMenu {
+            Button("Copy message ID") { model.copyMessageID(message.id) }
+            Button("Copy thread ID") { model.copyThreadID(message.threadID) }
+        }
         .accessibilityLabel("Earlier message from \(message.senderLabel). Show.")
     }
 }

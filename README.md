@@ -36,9 +36,11 @@ Needs macOS 15 or later on an Apple silicon Mac.
   over.
 - **Local MCP server.** Turn on **Settings → MCP Server** to let AI tools on your Mac (Claude
   Code, T3 Code, Cursor, Codex) search your local mail, read full threads in AI-safe Markdown,
-  and draft or revise replies in your Drafts folder. Loopback-only (`127.0.0.1`), protected by
-  a Keychain Bearer token, with per-account controls — and Mailer never sends email
-  automatically: every AI draft waits for your review.
+  and draft or revise replies in your Drafts folder. Copy any thread ID (**⇧⌘C**) or message ID
+  (**⌥⌘C**) from the reader or list context menu and hand it straight to an AI agent to load the
+  entire thread for context. Loopback-only (`127.0.0.1`), protected by a Keychain Bearer token,
+  with per-account controls — and Mailer never sends email automatically: every AI draft waits
+  for your review.
 - **Writing help, on your Mac only.** Three faint suggested replies under each email from a
   person, ghost text while you write (**Tab** or **→** takes it), and grammar fixes on
   sentences you've finished (⌘Z undoes). Suggestions never add a number (time, date, amount)
@@ -316,7 +318,8 @@ rendering work record with `--all-processes` instead of `--attach Mailer`.
 
 **J/K** or the arrow keys move between conversations; **E** archives; **#** trashes; **R**,
 **A** and **F** reply, reply all and forward; **C** composes; **S** pins; **U** marks read or
-unread; **/** or ⌘F searches; ⇧⌘E exports the thread for AI; ⌘↩ sends; ⌘Z undoes.
+unread; **/** or ⌘F searches; ⇧⌘E exports the thread for AI; ⇧⌘C copies the thread ID and ⌥⌘C
+copies the message ID; ⌘↩ sends; ⌘Z undoes.
 Single-key shortcuts are off while you write.
 
 ## Privacy

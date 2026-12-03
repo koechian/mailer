@@ -53,6 +53,12 @@ struct MailerApp: App {
                 Button("Export for AI…") { model.exportingThread = true }
                     .keyboardShortcut("e", modifiers: [.command, .shift])
                     .disabled(model.thread.isEmpty)
+                Button("Copy Thread ID") { model.copyCurrentThreadID() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(model.currentThreadID == nil)
+                Button("Copy Message ID") { model.copyCurrentMessageID() }
+                    .keyboardShortcut("c", modifiers: [.command, .option])
+                    .disabled(model.currentMessageID == nil)
             }
         }
 

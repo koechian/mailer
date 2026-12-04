@@ -77,22 +77,30 @@ Where Mailer is going, roughly in order:
    as Gmail (`MailProvider`). Still to come: sending from iCloud and Outlook aliases, contact
    photos for both, and downloading only the text of very large IMAP messages.
 2. **A smart inbox.** Mail sorted before you see it: your own rules first, then a model
-   reading and filing what the rules don't cover, kept as tags you can see and change.
+   reading and filing what the rules don't cover, kept as tags you can see and change. Mail
+   it judges important can notify you with a one-line summary instead of its first lines.
 3. **An AI layer.** One interface for the writing and sorting models, on your Mac by default,
-   with cloud models such as Claude opted into feature by feature. The local MCP server now
-   supports searching mail, reading threads in AI-safe Markdown, and drafting/updating replies
-   in Drafts; next up: a thin `mailer-mcp` stdio bridge for stdio-only clients, attachment
-   retrieval (`get_attachment`), and assistant triage actions.
-4. **Images inside Mailer.** Attachments and images previewed in the app instead of in
+   with cloud models such as Claude or Gemini opted into feature by feature, through your own
+   API key or a subscription you already pay for. The local MCP server now supports searching
+   mail, reading threads in AI-safe Markdown, and drafting/updating replies in Drafts; next up:
+   a thin `mailer-mcp` stdio bridge for stdio-only clients, attachment retrieval
+   (`get_attachment`), and assistant triage actions.
+4. **Replies from a few words.** Under any email, type what you want to say ("friday works,
+   moving it") and press Return: the writing model turns it into a whole reply, addressed to
+   the sender and in your voice, and puts it in the reply box for you to change and send. It
+   never sends by itself. It runs on your Mac by default; with a cloud model you've turned on,
+   the email goes only to that provider, and only when you press Return. Like the suggested
+   replies, it never adds a time, date or amount that isn't in the email or in what you typed.
+5. **Images inside Mailer.** Attachments and images previewed in the app instead of in
    Preview.
-5. **Markdown in the composer.** Write or paste Markdown and send it rendered: a
+6. **Markdown in the composer.** Write or paste Markdown and send it rendered: a
    Markdown-to-HTML renderer emitting `multipart/alternative` (`text/plain` + `text/html`) in
    `Draft.mime()`, with a Compose toggle and preview so recipients (and Sent mail) see
    formatted HTML instead of raw Markdown.
-6. **Speed, measured.** Every change to a hot path is timed before and after (see
+7. **Speed, measured.** Every change to a hot path is timed before and after (see
    [Measuring performance](#measuring-performance)). Next: keeping a web view ready, so the
    first email after launch opens as fast as the rest.
-7. **Its own identity.** Mailer still uses Postline's app ID and data folders, so existing
+8. **Its own identity.** Mailer still uses Postline's app ID and data folders, so existing
    sign-ins and mail carried over; moving to its own needs a one-time move of both.
 
 ## Install

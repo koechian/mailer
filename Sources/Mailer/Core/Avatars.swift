@@ -51,6 +51,7 @@ final class Avatars {
         if let data = UserDefaults.standard.dictionary(forKey: "avatar.misses") as? [String: Double] {
             misses = data.mapValues { Date(timeIntervalSince1970: $0) }
         }
+        forgetLogosFromAnOlderLookup()
     }
 
     /// The image for an address, or nil while it loads or when there is none
@@ -202,15 +203,46 @@ final class Avatars {
     // MARK: Company logos
 
     /// The registrable domain: `mail.notion.so` → `notion.so`,
-    /// `alerts.bank.co.in` → `bank.co.in`.
+    /// `alerts.bank.co.in` → `bank.co.in`, `mail.safaricom.co.ke` →
+    /// `safaricom.co.ke`.
     nonisolated static func rootDomain(of email: String) -> String? {
         guard let host = email.split(separator: "@").last.map(String.init)?.lowercased(), host.contains(".") else { return nil }
         let parts = host.split(separator: ".").map(String.init)
-        let twoPartSuffixes: Set<String> = ["co.uk", "co.in", "com.au", "co.jp", "com.br", "co.nz", "org.uk", "ac.in", "gov.in", "net.in"]
-        if parts.count >= 3, twoPartSuffixes.contains(parts.suffix(2).joined(separator: ".")) {
-            return parts.suffix(3).joined(separator: ".")
+        let labels = parts.count >= 3 && isCountrySecondLevel(parts.suffix(2)) ? 3 : 2
+        return parts.suffix(labels).joined(separator: ".")
+    }
+
+    /// True for a country's second-level domain, under which companies,
+    /// universities and government register (`co.ke`, `ac.ke`, `go.ke`,
+    /// `co.za`, `com.ng`, `org.uk`, `ne.jp`…): a two-letter country code
+    /// after one of the labels countries use for them. Recognised by label
+    /// rather than listed one by one, so a country missing from a list
+    /// does not make every company in it look like the registry.
+    private nonisolated static func isCountrySecondLevel(_ suffix: ArraySlice<String>) -> Bool {
+        guard let label = suffix.first, let country = suffix.last else { return false }
+        return country.count == 2 && secondLevelLabels.contains(label)
+    }
+
+    private nonisolated static let secondLevelLabels: Set<String> = [
+        "ac", "co", "com", "edu", "go", "gob", "gov", "govt", "ltd", "mil", "ne", "net", "nic", "or", "org", "plc", "sc", "sch"
+    ]
+
+    /// Raised when `rootDomain` changes, so logos looked up the old way are
+    /// looked up again. Version 2 recognises every country's second-level
+    /// domains; before it, an address at safaricom.co.ke was looked up as
+    /// co.ke.
+    private static let logoLookupVersion = 2
+
+    private func forgetLogosFromAnOlderLookup() {
+        let defaults = UserDefaults.standard
+        guard defaults.integer(forKey: "avatar.logoLookupVersion") < Self.logoLookupVersion else { return }
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for file in files where file.lastPathComponent.hasSuffix("-logo.png") {
+            try? FileManager.default.removeItem(at: file)
         }
-        return parts.suffix(2).joined(separator: ".")
+        misses = [:]
+        defaults.removeObject(forKey: "avatar.misses")
+        defaults.set(Self.logoLookupVersion, forKey: "avatar.logoLookupVersion")
     }
 
     private static func domainLogo(for email: String) async -> Data? {

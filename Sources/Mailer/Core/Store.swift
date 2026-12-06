@@ -515,7 +515,7 @@ final class Store: @unchecked Sendable {
             date: Date(), fromName: draft.from.name, fromEmail: draft.from.email,
             to: Draft.split(draft.to), cc: Draft.split(draft.cc), replyTo: nil,
             subject: draft.subject, snippet: String(snippet.prefix(160)),
-            bodyText: draft.body, bodyHTML: nil,
+            bodyText: draft.body, bodyHTML: ComposeMarkdown.html(draft.body),
             state: MailState(roles: [.drafts], isUnread: false, isFlagged: false, tags: []),
             attachments: [], category: .people, verified: true,
             messageIDHeader: draft.messageID, references: draft.references,

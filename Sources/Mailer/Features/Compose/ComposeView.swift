@@ -13,9 +13,16 @@ struct ComposeView: View {
     @State private var focusCcOnAppear = false
     @State private var toEditor = RecipientEditor()
     @State private var ccEditor = RecipientEditor()
+    @State private var mode: EditorMode = .write
     @FocusState private var focus: Field?
+    @Environment(\.colorScheme) private var scheme
 
     enum Field { case subject }
+    enum EditorMode: String, CaseIterable {
+        case write = "Write"
+        case split = "Split"
+        case preview = "Preview"
+    }
 
     /// While a suggestion list is open or a chip is selected, Esc closes or
     /// deselects it instead of discarding the email.
@@ -30,9 +37,10 @@ struct ComposeView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 10) {
                 Text(title).font(.bodyStrong).foregroundStyle(Theme.ink)
                 Spacer()
+                modePicker
                 IconButton(icon: .close, help: "Discard (Esc)") { model.composing = nil }
                     .keyboardShortcut(discardShortcut)
             }
@@ -58,9 +66,7 @@ struct ComposeView: View {
             field("Subject", text: $draft.subject, focus: .subject) { EmptyView() }
             Hairline()
 
-            SmartEditor(text: $draft.body,
-                        replyingTo: draft.inReplyTo == nil ? nil : model.thread.last.map { Writer.newestPart(of: $0.bodyText) },
-                        focusOnAppear: !draft.to.isEmpty)
+            editorArea
 
             if !draft.attachments.isEmpty {
                 FlowLayout(spacing: 8, lineSpacing: 8, maxLines: 4) {
@@ -102,7 +108,7 @@ struct ComposeView: View {
                     IconButton(icon: .trash, help: "Delete draft", tint: Theme.red) { model.discardDraft(draft) }
                 }
                 Spacer()
-                Text("⌘↩ to send").font(.caption).foregroundStyle(Theme.muted2)
+                Text("Markdown · ⌘↩ to send").font(.caption).foregroundStyle(Theme.muted2)
             }
             // Send starts on the same line as the field labels above it.
             .padding(.horizontal, 20)
@@ -129,6 +135,70 @@ struct ComposeView: View {
         if draft.inReplyTo != nil { return "Reply" }
         if draft.subject.hasPrefix("Fwd:") { return "Forward" }
         return "New email"
+    }
+
+    private var modePicker: some View {
+        HStack(spacing: 2) {
+            ForEach(EditorMode.allCases, id: \.self) { m in
+                let selected = mode == m
+                Button {
+                    mode = m
+                } label: {
+                    Text(m.rawValue)
+                        .font(selected ? .captionStrong : .caption)
+                        .foregroundStyle(selected ? Theme.ink : Theme.muted)
+                        .padding(.horizontal, 10)
+                        .frame(height: 24)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(selected ? Theme.card : .clear)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .strokeBorder(selected ? Theme.ring : .clear, lineWidth: 1)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.fill))
+        .animation(Theme.Motion.fade, value: mode)
+        .help("Switch between live Markdown editor, side-by-side preview, and full preview")
+    }
+
+    @ViewBuilder private var editorArea: some View {
+        let replyingTo = draft.inReplyTo == nil ? nil : model.thread.last.map { Writer.newestPart(of: $0.bodyText) }
+        HStack(spacing: 0) {
+            if mode != .preview {
+                SmartEditor(text: $draft.body, replyingTo: replyingTo, focusOnAppear: !draft.to.isEmpty)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if mode == .split {
+                Rectangle().fill(Theme.line).frame(width: 1)
+            }
+            if mode != .write {
+                previewPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+    }
+
+    @ViewBuilder private var previewPane: some View {
+        if draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            VStack {
+                Text("Preview will appear here as you type.")
+                    .font(.callout)
+                    .foregroundStyle(Theme.muted2)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            let paper = scheme == .dark
+            ComposePreviewView(html: ComposeMarkdown.html(draft.body))
+                .clipShape(RoundedRectangle(cornerRadius: paper ? Theme.Radius.control : 0, style: .continuous))
+                .padding(paper ? 12 : 0)
+        }
     }
 
     private var fromRow: some View {

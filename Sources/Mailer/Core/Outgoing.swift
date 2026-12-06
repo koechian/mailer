@@ -63,7 +63,7 @@ struct Draft: Equatable, Identifiable, Sendable {
         let from = account.sendAs.first { $0.email.caseInsensitiveCompare(m.fromEmail) == .orderedSame }
             ?? account.sendAs.first
             ?? SendAs(email: account.email, name: account.name ?? "", isDefault: true)
-        let body = m.bodyText.isEmpty ? (m.bodyHTML.map(MessageParser.htmlToText) ?? "") : m.bodyText
+        let body = m.bodyText.isEmpty ? (m.bodyHTML.map { MailMarkdown.convert($0, keepSignature: true) } ?? "") : m.bodyText
         let refs = m.references?.trimmingCharacters(in: .whitespacesAndNewlines)
         let inReplyTo = refs?.split(whereSeparator: \.isWhitespace).last.map(String.init)
         return Draft(account: account.email, from: from,
@@ -111,19 +111,35 @@ struct Draft: Equatable, Identifiable, Sendable {
         if let inReplyTo { lines.append("In-Reply-To: \(inReplyTo)") }
         if let references, !references.isEmpty { lines.append("References: \(references)") }
 
+        let altBoundary = "mailer-alt-" + UUID().uuidString
         let text = body.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
+        let html = ComposeMarkdown.html(body).replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\n", with: "\r\n")
         let textPart = "Content-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
             + Data(text.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+        let htmlPart = "Content-Type: text/html; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n"
+            + Data(html.utf8).base64EncodedString(options: [.lineLength76Characters, .endLineWithCarriageReturn, .endLineWithLineFeed])
+
+        let alternativeBody = [
+            "--\(altBoundary)",
+            textPart,
+            "--\(altBoundary)",
+            htmlPart,
+            "--\(altBoundary)--"
+        ].joined(separator: "\r\n")
 
         if attachments.isEmpty {
-            lines.append(textPart)
+            lines.append("Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"")
+            lines.append("")
+            lines.append(alternativeBody)
             return Data(lines.joined(separator: "\r\n").utf8)
         }
 
         lines.append("Content-Type: multipart/mixed; boundary=\"\(boundary)\"")
         lines.append("")
         lines.append("--\(boundary)")
-        lines.append(textPart)
+        lines.append("Content-Type: multipart/alternative; boundary=\"\(altBoundary)\"")
+        lines.append("")
+        lines.append(alternativeBody)
         for url in attachments {
             let data = try Data(contentsOf: url)
             let name = url.lastPathComponent

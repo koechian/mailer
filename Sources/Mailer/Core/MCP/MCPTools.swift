@@ -235,7 +235,7 @@ struct MCPService: Sendable {
                     ]),
                     "body": .object([
                         "type": .string("string"),
-                        "description": .string("Plain-text body of the reply.")
+                        "description": .string("Body of the reply (supports Markdown such as **bold**, *italic*, lists, and links).")
                     ]),
                     "account": .object([
                         "type": .string("string"),
@@ -286,7 +286,7 @@ struct MCPService: Sendable {
                     ]),
                     "body": .object([
                         "type": .string("string"),
-                        "description": .string("Plain-text body of the email.")
+                        "description": .string("Body of the email (supports Markdown such as **bold**, *italic*, lists, and links).")
                     ]),
                     "cc": .object([
                         "type": .string("string"),

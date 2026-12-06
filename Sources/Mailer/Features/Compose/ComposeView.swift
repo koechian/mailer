@@ -3,14 +3,30 @@ import UniformTypeIdentifiers
 
 /// Writing a message, in the reader card's place (Notion Mail does the same):
 /// From (any account or "Send mail as" address), To, Cc, Subject, the text,
-/// and Send — which waits five seconds so Undo can take it back.
+/// and Send — which waits five seconds so Undo can take it back. To and Cc
+/// hold their recipients as chips and suggest the sending account's
+/// contacts as you type.
 struct ComposeView: View {
     let model: AppModel
     @State var draft: Draft
     @State private var showCc = false
+    @State private var focusCcOnAppear = false
+    @State private var toEditor = RecipientEditor()
+    @State private var ccEditor = RecipientEditor()
     @FocusState private var focus: Field?
 
-    enum Field { case to, cc, subject, body }
+    enum Field { case subject }
+
+    /// While a suggestion list is open or a chip is selected, Esc closes or
+    /// deselects it instead of discarding the email.
+    private var discardShortcut: KeyboardShortcut? {
+        toEditor.capturesEscape || ccEditor.capturesEscape ? nil : KeyboardShortcut(.escape, modifiers: [])
+    }
+
+    /// The sending account's own domains, for marking recipients outside it.
+    private var organisation: Set<String> {
+        model.account(draft.account).map(RecipientDomains.organisation(of:)) ?? []
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,7 +34,7 @@ struct ComposeView: View {
                 Text(title).font(.bodyStrong).foregroundStyle(Theme.ink)
                 Spacer()
                 IconButton(icon: .close, help: "Discard (Esc)") { model.composing = nil }
-                    .keyboardShortcut(.escape, modifiers: [])
+                    .keyboardShortcut(discardShortcut)
             }
             .padding(.horizontal, 20)
             .frame(height: 58)
@@ -26,15 +42,17 @@ struct ComposeView: View {
 
             fromRow
             Hairline().padding(.leading, 20)
-            field("To", text: $draft.to, focus: .to) {
+            RecipientRow(label: "To", editor: toEditor, account: draft.account, organisation: organisation,
+                         focusOnAppear: draft.to.isEmpty) {
                 if !showCc {
-                    Button("Cc") { showCc = true; focus = .cc }
+                    Button("Cc") { focusCcOnAppear = true; showCc = true }
                         .buttonStyle(.plain).font(.calloutStrong).foregroundStyle(Theme.muted)
                 }
             }
             if showCc {
                 Hairline().padding(.leading, 20)
-                field("Cc", text: $draft.cc, focus: .cc) { EmptyView() }
+                RecipientRow(label: "Cc", editor: ccEditor, account: draft.account, organisation: organisation,
+                             focusOnAppear: focusCcOnAppear) { EmptyView() }
             }
             Hairline().padding(.leading, 20)
             field("Subject", text: $draft.subject, focus: .subject) { EmptyView() }
@@ -90,12 +108,21 @@ struct ComposeView: View {
             .padding(.horizontal, 20)
             .frame(height: 60)
         }
+        .recipientSuggestions(account: draft.account)
         .onAppear {
             showCc = !draft.cc.isEmpty
-            if draft.to.isEmpty { focus = .to }
+            toEditor.load(draft.to)
+            ccEditor.load(draft.cc)
             Task { await Writer.shared.warmUp() }
         }
         .onChange(of: draft) { _, d in model.composing = d }
+        .onChange(of: toEditor.text) { _, text in draft.to = text }
+        .onChange(of: ccEditor.text) { _, text in draft.cc = text }
+        // Suggestions belong to the sending account.
+        .onChange(of: draft.account) {
+            toEditor.dismiss()
+            ccEditor.dismiss()
+        }
     }
 
     private var title: String {

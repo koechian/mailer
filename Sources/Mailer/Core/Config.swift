@@ -109,6 +109,13 @@ enum Config {
     /// administrator to approve any app that reads mail.
     static let microsoftAuthority = URL(string: "https://login.microsoftonline.com/consumers/oauth2/v2.0/")!
     static let microsoftScopes = ["offline_access", "openid", "email", "User.Read", "Mail.ReadWrite", "Mail.Send"]
+    /// Your Outlook contacts and the people you write to most, suggested in
+    /// To and Cc (`OutlookContacts`). Asked for at sign-in but kept apart
+    /// from `microsoftScopes`, because a refresh that asks for a scope the
+    /// account never granted fails: a refresh asks for these only when the
+    /// account granted them, so accounts signed in before they existed keep
+    /// working.
+    static let microsoftContactScopes = ["Contacts.Read", "People.Read"]
     static let graphBase = URL(string: "https://graph.microsoft.com/v1.0/")!
 }
 

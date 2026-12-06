@@ -43,13 +43,14 @@ final class MicrosoftAuth {
             "code_verifier": verifier,
             "grant_type": "authorization_code",
             "redirect_uri": Config.microsoftRedirectURI,
-            "scope": Config.microsoftScopes.joined(separator: " ")
+            "scope": Self.signInScopes
         ])
         guard let refresh = token.refreshToken else {
             throw MailerError("Microsoft did not return a refresh token. Sign in again.")
         }
         let profile = try await fetchProfile(accessToken: token.accessToken)
         Keychain.set(refresh, for: Self.tokenKey(profile.email))
+        Self.recordContactScopes(grantedIn: token.scope, for: profile.email)
         sessions[profile.email] = Session(accessToken: token.accessToken,
                                           expiresAt: Date().addingTimeInterval(TimeInterval(token.expiresIn)))
         return profile
@@ -62,7 +63,42 @@ final class MicrosoftAuth {
     /// account.live.com/consent/Manage revokes it.
     func signOut(_ email: String) {
         Keychain.delete(Self.tokenKey(email))
+        UserDefaults.standard.removeObject(forKey: Self.contactScopesKey(email))
         sessions[email.lowercased()] = nil
+    }
+
+    // MARK: Contact scopes
+
+    private static var signInScopes: String {
+        (Config.microsoftScopes + Config.microsoftContactScopes).joined(separator: " ")
+    }
+
+    nonisolated static func contactScopesKey(_ email: String) -> String { "microsoft.contactScopes.\(email.lowercased())" }
+
+    /// Remembers which contact scopes a sign-in granted, from its token
+    /// response's `scope`.
+    nonisolated static func recordContactScopes(grantedIn scope: String?, for email: String) {
+        UserDefaults.standard.set(contactScopes(grantedIn: scope), forKey: contactScopesKey(email))
+    }
+
+    /// The contact scopes an account granted at its last sign-in. Empty for
+    /// accounts that signed in before Mailer asked for them.
+    nonisolated static func grantedContactScopes(_ email: String) -> [String] {
+        UserDefaults.standard.stringArray(forKey: contactScopesKey(email)) ?? []
+    }
+
+    /// The scopes a refresh asks for: the mail scopes, and the contact
+    /// scopes only where the account granted them.
+    nonisolated static func refreshScopes(_ email: String) -> String {
+        (Config.microsoftScopes + grantedContactScopes(email)).joined(separator: " ")
+    }
+
+    /// Which contact scopes a token response's `scope` lists. Microsoft
+    /// writes Graph scopes either bare (`Contacts.Read`) or with the
+    /// resource in front (`https://graph.microsoft.com/Contacts.Read`).
+    nonisolated static func contactScopes(grantedIn scope: String?) -> [String] {
+        let granted = (scope ?? "").lowercased().split(separator: " ").map { $0.split(separator: "/").last.map(String.init) ?? "" }
+        return Config.microsoftContactScopes.filter { granted.contains($0.lowercased()) }
     }
 
     /// A valid access token for Microsoft Graph, refreshed when it has less
@@ -96,7 +132,7 @@ final class MicrosoftAuth {
                 "client_id": clientID,
                 "refresh_token": token,
                 "grant_type": "refresh_token",
-                "scope": Config.microsoftScopes.joined(separator: " ")
+                "scope": Self.refreshScopes(email)
             ])
             if let rotated = t.refreshToken { Keychain.set(rotated, for: Self.tokenKey(email)) }
             sessions[email] = Session(accessToken: t.accessToken, expiresAt: Date().addingTimeInterval(TimeInterval(t.expiresIn)))
@@ -143,7 +179,7 @@ final class MicrosoftAuth {
             .init(name: "redirect_uri", value: Config.microsoftRedirectURI),
             .init(name: "response_type", value: "code"),
             .init(name: "response_mode", value: "query"),
-            .init(name: "scope", value: Config.microsoftScopes.joined(separator: " ")),
+            .init(name: "scope", value: Self.signInScopes),
             .init(name: "code_challenge", value: challenge),
             .init(name: "code_challenge_method", value: "S256"),
             .init(name: "prompt", value: "select_account")

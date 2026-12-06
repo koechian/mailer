@@ -161,6 +161,7 @@ final class AppModel {
             await SyncEngine.shared.syncAll()
             await SyncEngine.shared.reconcileAll()
             lastSync = Date()
+            await AddressBook.shared.refreshIfDue(accounts)
         }
         // Ask Gmail what changed every 5 seconds, beside the IMAP IDLE ping.
         // Measured on 2026-11-12: Gmail's IDLE ping came 7–47 s after a
@@ -174,9 +175,13 @@ final class AppModel {
             while true {
                 try? await Task.sleep(nanoseconds: 5_000_000_000)
                 await SyncEngine.shared.syncAll()
-                // Every two minutes, check the Inbox against Gmail itself.
+                // Every two minutes, check the Inbox against Gmail itself, and
+                // copy any address book a day old (`AddressBook`).
                 tick += 1
-                if tick % 24 == 0 { await SyncEngine.shared.reconcileAll() }
+                if tick % 24 == 0 {
+                    await SyncEngine.shared.reconcileAll()
+                    await AddressBook.shared.refreshIfDue(accounts)
+                }
                 lastSync = Date()
             }
         }
@@ -200,6 +205,7 @@ final class AppModel {
             let account = try await SyncEngine.shared.connect(profile)
             accounts = store.accounts()
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            Task { await AddressBook.shared.refresh(account) }
             lastSync = Date()
             reload()
             return account
@@ -227,6 +233,7 @@ final class AppModel {
             accounts = store.accounts()
             refreshSignedOut()
             await SyncEngine.shared.startLive(for: accounts.map(\.email))
+            Task { await AddressBook.shared.refresh(account) }
             Avatars.shared.requestContactsAccessIfUseful(accounts: accounts)
             await SyncEngine.shared.sync(profile.email)
             lastSync = Date()

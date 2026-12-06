@@ -102,8 +102,8 @@ struct Draft: Equatable, Identifiable, Sendable {
         var lines: [String] = []
         let fromHeader = from.name.isEmpty ? from.email : "\(Self.encodeWord(from.name)) <\(from.email)>"
         lines.append("From: \(fromHeader)")
-        lines.append("To: \(Self.split(to).joined(separator: ", "))")
-        if !Self.split(cc).isEmpty { lines.append("Cc: \(Self.split(cc).joined(separator: ", "))") }
+        lines.append("To: \(Self.headerAddresses(to))")
+        if !Self.split(cc).isEmpty { lines.append("Cc: \(Self.headerAddresses(cc))") }
         lines.append("Subject: \(Self.encodeWord(subject))")
         lines.append("Date: \(Self.rfc2822(date))")
         lines.append("Message-ID: \(messageID)")
@@ -139,6 +139,27 @@ struct Draft: Equatable, Identifiable, Sendable {
     }
 
     /// RFC 2047 for anything outside plain ASCII.
+    /// A To or Cc field as its header carries it (`headerAddress` for each
+    /// recipient).
+    static func headerAddresses(_ field: String) -> String {
+        split(field).map(headerAddress).joined(separator: ", ")
+    }
+
+    /// One recipient for a header: the address alone, or `name <address>`
+    /// with the name encoded when it is not ASCII and quoted when it holds
+    /// punctuation that address syntax reserves (`Rico O.`).
+    static func headerAddress(_ raw: String) -> String {
+        let (name, email) = MessageParser.splitAddress(raw)
+        guard !name.isEmpty else { return email }
+        if name.unicodeScalars.contains(where: { !$0.isASCII }) { return "\(encodeWord(name)) <\(email)>" }
+        guard name.rangeOfCharacter(from: headerSpecials) != nil else { return "\(name) <\(email)>" }
+        let escaped = name.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+        return "\"\(escaped)\" <\(email)>"
+    }
+
+    /// RFC 5322's specials: a display name holding one must be quoted.
+    private static let headerSpecials = CharacterSet(charactersIn: "()<>[]:;@\\,.\"")
+
     static func encodeWord(_ s: String) -> String {
         guard s.unicodeScalars.contains(where: { !$0.isASCII }) else { return s }
         return "=?UTF-8?B?\(Data(s.utf8).base64EncodedString())?="

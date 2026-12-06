@@ -82,9 +82,40 @@ struct GraphAPI: Sendable {
     }
 
     /// A page from a `nextLink` or `deltaLink`.
-    func page(_ link: String) async throws -> Page<MessageSummary> {
+    func page<T: Decodable>(_ link: String) async throws -> Page<T> {
         guard let url = URL(string: link) else { throw MailerError("Outlook returned a broken link.") }
         return try await perform(URLRequest(url: url), maxPageSize: 200)
+    }
+
+    // MARK: Contacts
+
+    /// A contact saved in Outlook.
+    struct SavedContact: Decodable, Sendable {
+        struct Address: Decodable, Sendable { let name: String?; let address: String? }
+        let displayName: String?
+        let emailAddresses: [Address]?
+    }
+
+    /// Someone the People API ranks as relevant: people you write to and
+    /// hear from, saved or not.
+    struct Person: Decodable, Sendable {
+        struct Address: Decodable, Sendable { let address: String? }
+        struct Kind: Decodable, Sendable { let `class`: String? }
+        let displayName: String?
+        let scoredEmailAddresses: [Address]?
+        let personType: Kind?
+    }
+
+    /// The first page of the saved contacts; follow `nextLink` with `page`.
+    func savedContacts(top: Int = 100) async throws -> Page<SavedContact> {
+        try await get("me/contacts", ["$select": "displayName,emailAddresses", "$top": String(top)])
+    }
+
+    /// One page of the People API's list, most relevant first. It pages
+    /// with `$skip`, not `nextLink`.
+    func people(top: Int, skip: Int) async throws -> Page<Person> {
+        try await get("me/people", ["$select": "displayName,scoredEmailAddresses,personType",
+                                    "$top": String(top), "$skip": String(skip)])
     }
 
     /// A folder's messages received after `since` (all when nil), newest first.

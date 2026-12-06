@@ -245,6 +245,13 @@ struct SettingsView: View {
                 }
                 if model.signedOut.contains(a.email) {
                     Text("Signed out. Mail isn't syncing.").font(.caption).foregroundStyle(Theme.red)
+                } else if lacksContactAccess(a) {
+                    Button(model.addingAccount ? "Waiting for Microsoft…" : "Sign in again to suggest your Outlook contacts") {
+                        Task { _ = await model.connectMicrosoft(existing: a) }
+                    }
+                    .buttonStyle(.plain).font(.caption).foregroundStyle(Theme.accent)
+                    .disabled(model.addingAccount)
+                    .help("To and Cc then suggest your Outlook contacts and the people you write to most.")
                 }
             }
             Spacer()
@@ -282,6 +289,11 @@ struct SettingsView: View {
         } else {
             mcpPortText = String(prefs.mcpPort)
         }
+    }
+
+    /// An Outlook account signed in before Mailer asked to read contacts.
+    private func lacksContactAccess(_ a: Account) -> Bool {
+        a.provider == .microsoft && MicrosoftAuth.isConfigured && MicrosoftAuth.grantedContactScopes(a.email).isEmpty
     }
 
     private func sendAsLine(_ a: Account) -> String {

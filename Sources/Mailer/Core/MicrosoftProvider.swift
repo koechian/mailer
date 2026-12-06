@@ -425,9 +425,11 @@ struct MicrosoftProvider: MailProvider {
                 return .init(emailAddress: .init(address: email, name: name.isEmpty ? nil : name))
             }
         }
+        let hasMarkdown = ComposeMarkdown.hasFormatting(draft.body)
         return GraphAPI.DraftPayload(
             subject: draft.subject,
-            body: .init(contentType: "text", content: draft.body),
+            body: .init(contentType: hasMarkdown ? "html" : "text",
+                        content: hasMarkdown ? ComposeMarkdown.html(draft.body) : draft.body),
             toRecipients: recipients(draft.to),
             ccRecipients: recipients(draft.cc)
         )

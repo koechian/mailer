@@ -20,6 +20,8 @@ import SQLite3
 ///   local ID is what the rest of the app holds on to.
 /// * `accounts`: one row per account, with its provider and where that
 ///   provider's sync has reached.
+/// * `contacts`: the addresses each account has written to or heard from,
+///   for suggesting recipients while you type (see `Contact`).
 ///
 /// One connection, used from one serial queue. Every call is short (a single
 /// indexed query), so the main thread may call straight in; the sync engine
@@ -35,7 +37,7 @@ final class Store: @unchecked Sendable {
         return Store(path: dir.appendingPathComponent(name).path)
     }()
 
-    static let schemaVersion = 4
+    static let schemaVersion = 5
 
     private var db: OpaquePointer?
     private let path: String
@@ -119,6 +121,18 @@ final class Store: @unchecked Sendable {
         subject, sender, recipients, attachments, body, tokenize = 'unicode61 remove_diacritics 2');
     CREATE TABLE IF NOT EXISTS codes(
         message_id TEXT PRIMARY KEY, code TEXT, sender TEXT, account TEXT, date REAL);
+    """ + contactsSchema
+
+    /// One row per account and address. `search_text` is
+    /// `ContactSearch.searchText` of the name and address; `in_address_book`
+    /// marks an address from the provider's contacts (Google Contacts).
+    private static let contactsSchema = """
+    CREATE TABLE IF NOT EXISTS contacts(
+        account TEXT NOT NULL, email TEXT NOT NULL, name TEXT NOT NULL DEFAULT '',
+        search_text TEXT NOT NULL, sent_count INTEGER NOT NULL DEFAULT 0,
+        received_count INTEGER NOT NULL DEFAULT 0, in_address_book INTEGER NOT NULL DEFAULT 0,
+        last_contacted REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY(account, email)) WITHOUT ROWID;
     """
 
     private func migrate() {
@@ -137,7 +151,8 @@ final class Store: @unchecked Sendable {
         if FileManager.default.fileExists(atPath: backup) || run("VACUUM INTO ?", [backup]),
            version >= 2 || migrateFromVersion1(),
            version >= 3 || migrateToVersion3(),
-           migrateToVersion4() {
+           version >= 4 || migrateToVersion4(),
+           migrateToVersion5() {
             return
         }
         // A failed migration leaves a database the app cannot read. The copy
@@ -232,6 +247,20 @@ final class Store: @unchecked Sendable {
             return false
         }
         Log.write("store: migrated to version 4")
+        return true
+    }
+
+    /// Version 5 adds `contacts`, filled from the mail already on the Mac.
+    private func migrateToVersion5() -> Bool {
+        guard exec("BEGIN") else { return false }
+        let ok = exec(Self.contactsSchema)
+            && recordContacts(query("SELECT \(Self.summaryColumns) FROM messages", [], Self.row))
+            && exec("PRAGMA user_version = 5")
+        guard ok, exec("COMMIT") else {
+            exec("ROLLBACK")
+            return false
+        }
+        Log.write("store: migrated to version 5")
         return true
     }
 
@@ -340,6 +369,7 @@ final class Store: @unchecked Sendable {
             run("DELETE FROM message_remote WHERE account=?", [email])
             run("DELETE FROM codes WHERE account=?", [email])
             run("DELETE FROM not_spam_senders WHERE account=?", [email])
+            run("DELETE FROM contacts WHERE account=?", [email])
             run("DELETE FROM accounts WHERE email=?", [email])
             exec("COMMIT")
         }
@@ -356,14 +386,20 @@ final class Store: @unchecked Sendable {
         return sync {
             exec("BEGIN")
             var saved: [Message] = []
+            var new: [Message] = []
             for f in fetched {
                 var m = f.message
-                m.id = localIDLocked(account: m.account, remoteID: f.remoteID) ?? UUID().uuidString.lowercased()
+                let existing = localIDLocked(account: m.account, remoteID: f.remoteID)
+                m.id = existing ?? UUID().uuidString.lowercased()
                 write(m)
                 run("INSERT OR IGNORE INTO message_remote(account, remote_id, message_id) VALUES(?,?,?)",
                     [m.account, f.remoteID, m.id])
                 saved.append(m)
+                if existing == nil { new.append(m) }
             }
+            // Only new messages count towards contacts, so fetching a message
+            // again never counts it twice.
+            recordContacts(new)
             exec("COMMIT")
             return saved
         }
@@ -1020,6 +1056,90 @@ final class Store: @unchecked Sendable {
             .replacingOccurrences(of: "%", with: "\\%")
             .replacingOccurrences(of: "_", with: "\\_")
     }
+
+    // MARK: Contacts
+
+    /// Adds what `messages` say about each account's contacts. Runs inside
+    /// the caller's transaction.
+    @discardableResult
+    private func recordContacts(_ messages: [Message]) -> Bool {
+        let sightings = messages.flatMap { m in ContactHarvest.sightings(in: m).map { (m.account, $0) } }
+        for (key, tally) in ContactTally.tallies(sightings) {
+            guard run(Self.recordContactSQL, [
+                key.account, key.email, tally.name, ContactSearch.searchText(name: tally.name, email: key.email),
+                tally.sentCount, tally.receivedCount, tally.lastContacted.timeIntervalSince1970
+            ]) else { return false }
+        }
+        return true
+    }
+
+    /// Counts add up. The newest name seen in mail replaces the one kept,
+    /// except a name from the address book, which only an empty one gives way
+    /// to. (Every expression reads the row as it was before the update.)
+    private static let recordContactSQL = """
+    INSERT INTO contacts(account, email, name, search_text, sent_count, received_count, last_contacted)
+    VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(account, email) DO UPDATE SET
+      sent_count = sent_count + excluded.sent_count,
+      received_count = received_count + excluded.received_count,
+      last_contacted = MAX(last_contacted, excluded.last_contacted),
+      name = CASE WHEN \(takesNewName) THEN excluded.name ELSE name END,
+      search_text = CASE WHEN \(takesNewName) THEN excluded.search_text ELSE search_text END
+    """
+
+    private static let takesNewName = """
+    excluded.name <> '' AND (name = '' OR (in_address_book = 0 AND excluded.last_contacted >= last_contacted))
+    """
+
+    /// Replaces an account's address book (its Google Contacts) with
+    /// `entries`. Addresses that have left it and were never written to or
+    /// heard from are removed; the rest keep their mail history.
+    func replaceAddressBook(account: String, entries: [Contact]) {
+        sync {
+            exec("BEGIN")
+            run("UPDATE contacts SET in_address_book = 0 WHERE account=?", [account])
+            for entry in entries {
+                run(Self.addressBookSQL, [account, entry.email, entry.name,
+                                          ContactSearch.searchText(name: entry.name, email: entry.email)])
+            }
+            run("""
+            DELETE FROM contacts WHERE account=? AND in_address_book = 0 AND sent_count = 0 AND received_count = 0
+            """, [account])
+            exec("COMMIT")
+        }
+    }
+
+    private static let addressBookSQL = """
+    INSERT INTO contacts(account, email, name, search_text, in_address_book) VALUES(?,?,?,?,1)
+    ON CONFLICT(account, email) DO UPDATE SET in_address_book = 1,
+      name = CASE WHEN excluded.name <> '' THEN excluded.name ELSE name END,
+      search_text = CASE WHEN excluded.name <> '' THEN excluded.search_text ELSE search_text END
+    """
+
+    /// An account's contacts whose name or address has a word starting with
+    /// each word of `query`, best first (`contactRank`).
+    func contacts(matching query: String, account: String, limit: Int = 8, now: Date = Date()) -> [Contact] {
+        let terms = ContactSearch.terms(query)
+        guard !terms.isEmpty else { return [] }
+        let filters = terms.map { _ in "search_text LIKE ? ESCAPE '\\'" }.joined(separator: " AND ")
+        let t = now.timeIntervalSince1970
+        let args: [Any?] = [account] + terms.map { "% \(Self.escapeLike($0))%" } + [t, t, limit]
+        return sync {
+            self.query("""
+            SELECT email, name FROM contacts WHERE account=? AND \(filters)
+            ORDER BY \(Self.contactRank) DESC, email LIMIT ?
+            """, args) { Contact(email: $0.text(0) ?? "", name: $0.text(1) ?? "") }
+        }
+    }
+
+    /// Frequency over age: a sent message counts 4, a received one 1, being
+    /// in the address book 3; divided by 1 + months since last contact. An
+    /// address only in the address book counts as last contacted a year ago.
+    /// Both parameters are now, in seconds since 1970.
+    private static let contactRank = """
+    ((sent_count * 4.0 + received_count + in_address_book * 3.0)
+      / (1.0 + MAX(0.0, ? - (CASE WHEN last_contacted > 0 THEN last_contacted ELSE ? - 31536000.0 END)) / 2592000.0))
+    """
 
     // MARK: Codes
 

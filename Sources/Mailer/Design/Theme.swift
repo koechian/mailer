@@ -53,6 +53,12 @@ enum Theme {
     static let red        = Color(light: 0xD6504A, dark: 0xF06A63)
     static let green      = Color(light: 0x2E9E66, dark: 0x4CC38A)
     static let marker     = Color(light: 0xFFE680, dark: 0x6B5810)
+    /// A recipient outside the sending account's organisation: Gmail's
+    /// amber chip.
+    static let outsideFill = Color(light: 0xFEF5DC, dark: 0x3A3118)
+    static let outsideLine = Color(light: 0xE6BE5C, dark: 0x7D6526)
+    /// A recipient that is not an address; drawn with `red` around it.
+    static let invalidFill = Color(light: 0xFDECEB, dark: 0x3D2120)
     /// Blue text on the blue tint: 5.6:1 where the accent itself is 3.4:1.
     static let accentInk  = Color(light: 0x2B5FC7, dark: 0x8DB0FF)
 

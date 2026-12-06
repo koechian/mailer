@@ -59,6 +59,14 @@ Needs macOS 15 or later on an Apple silicon Mac.
   initials as a fallback; company logos if you turn them on. A signed-out account says so in
   Settings, with **Sign in again**.
 - **Send as any address** Gmail lets you send as, with 5 seconds to Undo.
+- **Recipients suggested as you type.** To and Cc suggest the people the sending account has
+  written to or heard from, best first (how often and how recently), read from the database on
+  your Mac, with the typed words in bold. ↑ ↓ pick one, Return or Tab takes it, Esc closes the
+  list. Each recipient becomes a chip with their photo; × or Backspace removes it. Chips are
+  amber for people outside your organisation (a work account's own domains) and red for
+  anything that isn't an address. Gmail and Outlook accounts also suggest everyone in their
+  contacts, copied to the Mac once a day; an Outlook account added before this asks you to sign
+  in again once, in Settings. iCloud accounts suggest from their mail alone.
 - **Starts empty.** Only mail that arrives after you connect is downloaded. Import older mail
   (7 days, 30 days, 3 months, 1 year or everything) at sign-in or later in Settings.
 - **Updates itself.** Every change merged to `main` is built, signed and published on
@@ -215,7 +223,8 @@ Mailer shares. Its client ID isn't a secret. Without one, the Outlook buttons st
 2. Under **Redirect URI**, choose **Public client/native (mobile & desktop)** and enter
    `msauth.com.oiharshit.postline://auth`. Click **Register**.
 3. **API permissions → Add a permission → Microsoft Graph → Delegated**: add `Mail.ReadWrite`,
-   `Mail.Send`, `User.Read`, `offline_access`, `openid` and `email`.
+   `Mail.Send`, `User.Read`, `Contacts.Read`, `People.Read`, `offline_access`, `openid` and
+   `email`.
 4. Copy the **Application (client) ID** into `MicrosoftClientID.txt` next to `build.sh`, and into
    the `MAILER_MICROSOFT_CLIENT_ID` repository secret for published builds.
 
@@ -319,7 +328,9 @@ rendering work record with `--all-processes` instead of `--attach Mailer`.
 **J/K** or the arrow keys move between conversations; **E** archives; **#** trashes; **R**,
 **A** and **F** reply, reply all and forward; **C** composes; **S** pins; **U** marks read or
 unread; **/** or ⌘F searches; ⇧⌘E exports the thread for AI; ⇧⌘C copies the thread ID and ⌥⌘C
-copies the message ID; ⌘↩ sends; ⌘Z undoes.
+copies the message ID; ⌘↩ sends; ⌘Z undoes. In To and Cc, ↑ ↓ move through the suggested
+recipients, Return or Tab takes one, and Backspace with nothing typed selects the last chip,
+then removes it.
 Single-key shortcuts are off while you write.
 
 ## Privacy

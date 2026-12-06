@@ -512,6 +512,19 @@ final class OutgoingTests: XCTestCase {
         XCTAssertEqual(Avatars.rootDomain(of: "a@mail.notion.so"), "notion.so")
         XCTAssertEqual(Avatars.rootDomain(of: "alerts@txn.bank.co.in"), "bank.co.in")
         XCTAssertEqual(Avatars.rootDomain(of: "x@gmail.com"), "gmail.com")
+        // Every country's second-level domains, not only a listed few.
+        XCTAssertEqual(Avatars.rootDomain(of: "care@safaricom.co.ke"), "safaricom.co.ke")
+        XCTAssertEqual(Avatars.rootDomain(of: "dev@mail.slade360.co.ke"), "slade360.co.ke")
+        XCTAssertEqual(Avatars.rootDomain(of: "registrar@uonbi.ac.ke"), "uonbi.ac.ke")
+        XCTAssertEqual(Avatars.rootDomain(of: "info@kra.go.ke"), "kra.go.ke")
+        XCTAssertEqual(Avatars.rootDomain(of: "hello@takealot.co.za"), "takealot.co.za")
+        XCTAssertEqual(Avatars.rootDomain(of: "news@bbc.co.uk"), "bbc.co.uk")
+        XCTAssertEqual(Avatars.rootDomain(of: "a@shop.com.ng"), "shop.com.ng")
+        // A company directly under a country code, and an address at the
+        // second-level domain itself.
+        XCTAssertEqual(Avatars.rootDomain(of: "hi@mail.notion.co"), "notion.co")
+        XCTAssertEqual(Avatars.rootDomain(of: "x@co.ke"), "co.ke")
+        XCTAssertNil(Avatars.rootDomain(of: "nobody"))
     }
 }
 
